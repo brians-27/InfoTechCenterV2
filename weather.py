@@ -1,22 +1,49 @@
 """
-Weather Infotainment Screen & National Weather Service / Geocoding Helpers.
+Weather Infotainment Screen & National Weather Service / Geocoding Helpers (PySide6).
 """
 
 import json
 import math
-import threading
-import tkinter as tk
 import urllib.parse
 import urllib.request
 from datetime import datetime
 
-USER_AGENT = "CarOS-Unified-Demo/2.0 (student-project@example.com)"
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+USER_AGENT = "(CarOS-Unified-Demo/2.0, student-project@example.com)"
 WEATHER_REFRESH_MS = 15 * 60 * 1000
 PRESET_CITIES = ["Austin, TX", "Seattle, WA", "Denver, CO", "Chicago, IL", "Miami, FL"]
 
+US_STATE_NAMES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas",
+    "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",
+    "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho",
+    "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas",
+    "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland",
+    "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi",
+    "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
+    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York",
+    "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma",
+    "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina",
+    "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah",
+    "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia",
+    "WI": "Wisconsin", "WY": "Wyoming", "DC": "District of Columbia",
+}
 
-def http_get_json(url, timeout=15):
-    """Fetch and parse JSON from a URL with a custom User-Agent."""
+
+def http_get_json(url: str, timeout: int = 15):
     req = urllib.request.Request(
         url,
         headers={
@@ -28,42 +55,78 @@ def http_get_json(url, timeout=15):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _geocode_search(name):
-    """Query Open-Meteo geocoding API for US cities."""
+def _geocode_search(name: str):
     url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(
-        {"name": name, "count": 5, "language": "en", "format": "json", "countryCode": "US"}
+        {"name": name, "count": 10, "language": "en", "format": "json", "countryCode": "US"}
     )
-    return http_get_json(url).get("results") or []
+    data = http_get_json(url)
+    return (data.get("results") if isinstance(data, dict) else None) or []
 
 
-def geocode_city(query):
-    """Resolve a US city name (e.g., 'Austin, TX') into (latitude, longitude)."""
-    query = " ".join(query.split())
+def geocode_city(query: str):
+    cleaned = " ".join((query or "").split())
+    if not cleaned:
+        raise ValueError("Please enter a US city name.")
+
+    city_part = cleaned
+    state_filter = None
+    if "," in cleaned:
+        left, right = [part.strip() for part in cleaned.split(",", 1)]
+        if left:
+            city_part = left
+        if right:
+            state_filter = US_STATE_NAMES.get(right.upper(), right).lower()
+
     try:
-        results = _geocode_search(query)
-        if not results and "," in query:
-            results = _geocode_search(query.split(",")[0].strip())
+        results = _geocode_search(city_part)
+        if not results and city_part != cleaned:
+            results = _geocode_search(cleaned)
     except Exception as e:
         raise ValueError(f"Location lookup failed: {e}")
 
     if not results:
-        raise ValueError(f"Couldn't find a US city matching '{query}'")
-    return float(results[0]["latitude"]), float(results[0]["longitude"])
+        raise ValueError(f"Couldn't find a US city matching '{cleaned}'")
+
+    if state_filter:
+        matched = [
+            r for r in results
+            if state_filter in str(r.get("admin1", "")).lower()
+        ]
+        if matched:
+            results = matched
+
+    top = results[0]
+    if "latitude" not in top or "longitude" not in top:
+        raise ValueError(f"Invalid coordinate data for '{cleaned}'")
+    return float(top["latitude"]), float(top["longitude"])
 
 
-def fetch_weather(lat, lon):
-    """Fetch current hourly conditions, 6-period forecast, and active alerts from api.weather.gov."""
-    point = http_get_json(f"https://api.weather.gov/points/{lat:.4f},{lon:.4f}")["properties"]
-    rel = point["relativeLocation"]["properties"]
-    city = f"{rel['city']}, {rel['state']}"
-    hourly = http_get_json(point["forecastHourly"])["properties"]["periods"]
-    daily = http_get_json(point["forecast"])["properties"]["periods"]
+def fetch_weather(lat: float, lon: float):
+    point_resp = http_get_json(f"https://api.weather.gov/points/{lat:.4f},{lon:.4f}")
+    point = (point_resp or {}).get("properties") or {}
+    forecast_hourly_url = point.get("forecastHourly")
+    forecast_url = point.get("forecast")
+    if not forecast_hourly_url or not forecast_url:
+        raise ValueError("NWS point metadata missing forecast URLs for this location.")
+
+    rel_props = ((point.get("relativeLocation") or {}).get("properties")) or {}
+    city = rel_props.get("city") or f"{lat:.2f}, {lon:.2f}"
+    state = rel_props.get("state") or ""
+    city_label = f"{city}, {state}" if state else city
+
+    hourly_resp = http_get_json(forecast_hourly_url)
+    hourly = (((hourly_resp or {}).get("properties") or {}).get("periods")) or []
+    if not hourly:
+        raise ValueError("NWS returned no hourly forecast periods.")
+
+    daily_resp = http_get_json(forecast_url)
+    daily = (((daily_resp or {}).get("properties") or {}).get("periods")) or []
 
     alerts = []
     try:
         alert_data = http_get_json(f"https://api.weather.gov/alerts/active?point={lat:.4f},{lon:.4f}")
-        for feat in alert_data.get("features") or []:
-            props = feat.get("properties") or {}
+        for feat in (alert_data or {}).get("features") or []:
+            props = (feat or {}).get("properties") or {}
             if props.get("event"):
                 alerts.append({
                     "event": props.get("event", "Weather Alert"),
@@ -74,7 +137,7 @@ def fetch_weather(lat, lon):
         alerts = []
 
     return {
-        "city": city,
+        "city": city_label,
         "now": hourly[0],
         "hourly": hourly[:12],
         "daily": daily[:6],
@@ -82,9 +145,8 @@ def fetch_weather(lat, lon):
     }
 
 
-def classify_weather(text, is_day=True):
-    """Map NWS forecast text into an internal icon key."""
-    t = text.lower()
+def classify_weather(text: str, is_day: bool = True) -> str:
+    t = (text or "").lower()
     if "thunder" in t:
         return "storm"
     if "snow" in t or "sleet" in t or "flurr" in t or "ice" in t:
@@ -98,11 +160,12 @@ def classify_weather(text, is_day=True):
     return "sun" if is_day else "moon"
 
 
-def compute_road_advisory(now_period):
-    """Generate a driver-focused road & visibility advisory from current NWS data."""
-    short = now_period.get("shortForecast", "").lower()
-    temp = now_period.get("temperature", 70)
-    wind_str = now_period.get("windSpeed", "0 mph")
+def compute_road_advisory(now_period: dict):
+    now_period = now_period or {}
+    short = str(now_period.get("shortForecast") or "").lower()
+    temp_raw = now_period.get("temperature", 70)
+    temp = temp_raw if isinstance(temp_raw, (int, float)) else 70
+    wind_str = str(now_period.get("windSpeed") or "0 mph")
     nums = [int(tok) for tok in wind_str.split() if tok.isdigit()]
     max_wind = max(nums) if nums else 0
 
@@ -119,43 +182,50 @@ def compute_road_advisory(now_period):
     return ("OPTIMAL DRIVING", "Clear road visibility and favorable traction conditions.", "#34d399")
 
 
-def draw_weather_icon(canvas, cx, cy, s, kind, bg_color="#141820"):
-    """Render vector-style weather icons on a Tkinter Canvas."""
-    sun_color = "#ffc83d"
-    cloud_color = "#aab4c3"
-    rain_color = "#4da3ff"
-    snow_color = "#e8f4ff"
-    bolt_color = "#ffe066"
-    muted_color = "#8892a4"
+def paint_weather_icon(painter: QPainter, cx: float, cy: float, s: float, kind: str, bg_color: str = "#141820"):
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    sun_color = QColor("#ffc83d")
+    cloud_color = QColor("#aab4c3")
+    rain_color = QColor("#4da3ff")
+    snow_color = QColor("#e8f4ff")
+    bolt_color = QColor("#ffe066")
+    muted_color = QColor("#8892a4")
 
     def cloud(x, y, k, color=cloud_color):
-        canvas.create_oval(x - 0.40 * k, y - 0.10 * k, x - 0.05 * k, y + 0.25 * k, fill=color, outline="")
-        canvas.create_oval(x - 0.22 * k, y - 0.32 * k, x + 0.22 * k, y + 0.20 * k, fill=color, outline="")
-        canvas.create_oval(x + 0.02 * k, y - 0.14 * k, x + 0.40 * k, y + 0.25 * k, fill=color, outline="")
-        canvas.create_rectangle(x - 0.25 * k, y, x + 0.25 * k, y + 0.25 * k, fill=color, outline="")
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(color))
+        painter.drawEllipse(QRectF(x - 0.40 * k, y - 0.10 * k, 0.35 * k, 0.35 * k))
+        painter.drawEllipse(QRectF(x - 0.22 * k, y - 0.32 * k, 0.44 * k, 0.52 * k))
+        painter.drawEllipse(QRectF(x + 0.02 * k, y - 0.14 * k, 0.38 * k, 0.39 * k))
+        painter.drawRect(QRectF(x - 0.25 * k, y, 0.50 * k, 0.25 * k))
 
     def sun(x, y, r):
-        canvas.create_oval(x - r * 1.35, y - r * 1.35, x + r * 1.35, y + r * 1.35, fill="#2a2618", outline="")
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor("#2a2618")))
+        painter.drawEllipse(QRectF(x - r * 1.35, y - r * 1.35, r * 2.7, r * 2.7))
+        pen = QPen(sun_color, max(2.0, s / 26.0), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
         for i in range(8):
             a = i * math.pi / 4
-            canvas.create_line(
-                x + math.cos(a) * r * 1.35,
-                y + math.sin(a) * r * 1.35,
-                x + math.cos(a) * r * 1.8,
-                y + math.sin(a) * r * 1.8,
-                fill=sun_color,
-                width=max(2, int(s // 26)),
-                capstyle="round",
+            painter.drawLine(
+                QPointF(x + math.cos(a) * r * 1.35, y + math.sin(a) * r * 1.35),
+                QPointF(x + math.cos(a) * r * 1.8, y + math.sin(a) * r * 1.8),
             )
-        canvas.create_oval(x - r, y - r, x + r, y + r, fill=sun_color, outline="")
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(sun_color))
+        painter.drawEllipse(QRectF(x - r, y - r, r * 2, r * 2))
 
     if kind == "sun":
         sun(cx, cy, s * 0.21)
     elif kind == "moon":
         r = s * 0.28
-        canvas.create_oval(cx - r * 1.25, cy - r * 1.25, cx + r * 1.25, cy + r * 1.25, fill="#1b2230", outline="")
-        canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#dfe6f0", outline="")
-        canvas.create_oval(cx - r * 0.45, cy - r * 1.15, cx + r * 1.35, cy + r * 0.7, fill=bg_color, outline="")
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor("#1b2230")))
+        painter.drawEllipse(QRectF(cx - r * 1.25, cy - r * 1.25, r * 2.5, r * 2.5))
+        painter.setBrush(QBrush(QColor("#dfe6f0")))
+        painter.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
+        painter.setBrush(QBrush(QColor(bg_color)))
+        painter.drawEllipse(QRectF(cx - r * 0.45, cy - r * 1.15, r * 1.8, r * 1.85))
     elif kind == "partly":
         sun(cx - s * 0.15, cy - s * 0.15, s * 0.16)
         cloud(cx + s * 0.05, cy + s * 0.08, s * 0.95)
@@ -163,58 +233,224 @@ def draw_weather_icon(canvas, cx, cy, s, kind, bg_color="#141820"):
         cloud(cx, cy, s)
     elif kind == "fog":
         cloud(cx, cy - s * 0.1, s * 0.9)
+        pen = QPen(muted_color, max(2.0, s / 25.0), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
         for i in range(3):
             y = cy + s * (0.22 + i * 0.1)
-            canvas.create_line(
-                cx - s * 0.35,
-                y,
-                cx + s * 0.35,
-                y,
-                fill=muted_color,
-                width=max(2, int(s // 25)),
-                capstyle="round",
-            )
+            painter.drawLine(QPointF(cx - s * 0.35, y), QPointF(cx + s * 0.35, y))
     elif kind in ("rain", "storm", "snow"):
-        cloud(cx, cy - s * 0.15, s, color="#7c8697" if kind == "storm" else cloud_color)
+        cloud(cx, cy - s * 0.15, s, color=QColor("#7c8697") if kind == "storm" else cloud_color)
         if kind == "rain":
+            pen = QPen(rain_color, max(2.0, s / 24.0), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
             for i in range(3):
                 x = cx - s * 0.2 + i * s * 0.2
-                canvas.create_line(
-                    x,
-                    cy + s * 0.2,
-                    x - s * 0.06,
-                    cy + s * 0.38,
-                    fill=rain_color,
-                    width=max(2, int(s // 24)),
-                    capstyle="round",
-                )
+                painter.drawLine(QPointF(x, cy + s * 0.2), QPointF(x - s * 0.06, cy + s * 0.38))
         elif kind == "snow":
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(snow_color))
             for i in range(3):
                 x = cx - s * 0.2 + i * s * 0.2
-                d = max(3, int(s // 22))
-                canvas.create_oval(x - d, cy + s * 0.28 - d, x + d, cy + s * 0.28 + d, fill=snow_color, outline="")
+                d = max(3.0, s / 22.0)
+                painter.drawEllipse(QRectF(x - d, cy + s * 0.28 - d, d * 2, d * 2))
         else:
-            canvas.create_polygon(
-                cx,
-                cy + s * 0.1,
-                cx - s * 0.12,
-                cy + s * 0.3,
-                cx - s * 0.01,
-                cy + s * 0.3,
-                cx - s * 0.08,
-                cy + s * 0.48,
-                cx + s * 0.14,
-                cy + s * 0.24,
-                cx + s * 0.02,
-                cy + s * 0.24,
-                fill=bolt_color,
-                outline="",
-            )
+            poly = QPolygonF([
+                QPointF(cx, cy + s * 0.1),
+                QPointF(cx - s * 0.12, cy + s * 0.3),
+                QPointF(cx - s * 0.01, cy + s * 0.3),
+                QPointF(cx - s * 0.08, cy + s * 0.48),
+                QPointF(cx + s * 0.14, cy + s * 0.24),
+                QPointF(cx + s * 0.02, cy + s * 0.24),
+            ])
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(bolt_color))
+            painter.drawPolygon(poly)
 
 
-class WeatherPage(tk.Frame):
+class WeatherIconWidget(QWidget):
+    def __init__(self, width: int, height: int, scale_size: float, kind: str = "sun", bg_color: str = "#141820", parent=None):
+        super().__init__(parent)
+        self.setFixedSize(width, height)
+        self.scale_size = scale_size
+        self.kind = kind
+        self.bg_color = bg_color
+        self.setStyleSheet(f"background-color: {bg_color}; border: none;")
+
+    def set_icon(self, kind: str, bg_color: str = None):
+        self.kind = kind
+        if bg_color:
+            self.bg_color = bg_color
+            self.setStyleSheet(f"background-color: {bg_color}; border: none;")
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        paint_weather_icon(painter, self.width() / 2.0, self.height() / 2.0, self.scale_size, self.kind, self.bg_color)
+
+
+class SparklineWidget(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(64)
+        self.hourly = []
+
+    def set_hourly(self, hourly):
+        self.hourly = [
+            p for p in (hourly or [])
+            if isinstance(p, dict) and isinstance(p.get("temperature"), (int, float))
+        ]
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = float(self.width())
+        h = float(self.height())
+        if w <= 20 or not self.hourly:
+            return
+
+        temps = [p["temperature"] for p in self.hourly]
+        t_min, t_max = min(temps), max(temps)
+        span = max(1, t_max - t_min)
+
+        pad_x = 28.0
+        pad_top = 18.0
+        pad_bot = 16.0
+        plot_w = max(10.0, w - pad_x * 2)
+        plot_h = max(10.0, h - pad_top - pad_bot)
+
+        pts = []
+        n = len(self.hourly)
+        for idx, p in enumerate(self.hourly):
+            x = pad_x + (idx / max(1, n - 1)) * plot_w
+            norm = (p["temperature"] - t_min) / span
+            y = pad_top + (1.0 - norm) * plot_h
+            pts.append((x, y, p))
+
+        painter.setPen(QPen(QColor("#222a38"), 1))
+        painter.drawLine(QPointF(pad_x, h - pad_bot), QPointF(w - pad_x, h - pad_bot))
+
+        area_path = QPainterPath()
+        area_path.moveTo(pts[0][0], h - pad_bot)
+        for x, y, _ in pts:
+            area_path.lineTo(x, y)
+        area_path.lineTo(pts[-1][0], h - pad_bot)
+        area_path.closeSubpath()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor("#17273b")))
+        painter.drawPath(area_path)
+
+        line_path = QPainterPath()
+        line_path.moveTo(pts[0][0], pts[0][1])
+        for x, y, _ in pts[1:]:
+            line_path.lineTo(x, y)
+        painter.setPen(QPen(QColor("#3b9eff"), 2.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(line_path)
+
+        for idx, (x, y, p) in enumerate(pts):
+            is_peak = p["temperature"] in (t_min, t_max) or idx in (0, n - 1)
+            r = 3.5 if is_peak else 2.2
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(QColor("#ffffff" if idx == 0 else "#3b9eff")))
+            painter.drawEllipse(QPointF(x, y), r, r)
+
+            if idx % 2 == 0 or idx == n - 1:
+                painter.setPen(QColor("#f1f3f5" if idx == 0 else "#8892a4"))
+                painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                painter.drawText(QRectF(x - 20, y - 16, 40, 12), Qt.AlignmentFlag.AlignCenter, f"{p['temperature']:.0f}°")
+
+                start_iso = str(p.get("startTime") or "")
+                hr_label = "NOW"
+                if idx > 0 and "T" in start_iso:
+                    try:
+                        hr_int = int(start_iso.split("T")[1][:2])
+                        hr_label = f"{(hr_int % 12) or 12}{'a' if hr_int < 12 else 'p'}"
+                    except Exception:
+                        hr_label = f"+{idx}h"
+                painter.setPen(QColor("#8892a4"))
+                painter.setFont(QFont("Segoe UI", 7))
+                painter.drawText(QRectF(x - 20, h - 13, 40, 12), Qt.AlignmentFlag.AlignCenter, hr_label)
+
+
+class CorridorCard(QFrame):
+    clicked = Signal(str)
+
+    def __init__(self, city_label: str, desc: str, icon_kind: str, parent=None):
+        super().__init__(parent)
+        self.city_label = city_label
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setStyleSheet(
+            "QFrame { background-color: #1c212c; border: 1px solid #262d3b; }"
+            "QFrame:hover { background-color: #252c3a; border: 1px solid #3b9eff; }"
+        )
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 10, 14, 10)
+
+        self.icon_w = WeatherIconWidget(42, 42, 34, icon_kind, bg_color="#1c212c")
+        row.addWidget(self.icon_w)
+        row.addSpacing(12)
+
+        txt = QVBoxLayout()
+        txt.setSpacing(1)
+        t_lbl = QLabel(city_label)
+        t_lbl.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
+        t_lbl.setStyleSheet("color: #f1f3f5; border: none; background: transparent;")
+        d_lbl = QLabel(desc)
+        d_lbl.setFont(QFont("Segoe UI", 9))
+        d_lbl.setStyleSheet("color: #8892a4; border: none; background: transparent;")
+        txt.addWidget(t_lbl)
+        txt.addWidget(d_lbl)
+        row.addLayout(txt, stretch=1)
+
+        go_lbl = QLabel("LOAD →")
+        go_lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        go_lbl.setStyleSheet("color: #3b9eff; border: none; background: transparent;")
+        row.addWidget(go_lbl)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.city_label)
+        super().mousePressEvent(event)
+
+
+class GeocodeWorker(QThread):
+    finished_ok = Signal(float, float)
+    failed = Signal(str)
+
+    def __init__(self, query: str):
+        super().__init__()
+        self.query = query
+
+    def run(self):
+        try:
+            lat, lon = geocode_city(self.query)
+            self.finished_ok.emit(lat, lon)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class WeatherFetchWorker(QThread):
+    finished_ok = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, lat: float, lon: float):
+        super().__init__()
+        self.lat = lat
+        self.lon = lon
+
+    def run(self):
+        try:
+            data = fetch_weather(self.lat, self.lon)
+            self.finished_ok.emit(data)
+        except Exception as e:
+            msg = "NWS has no data for this location (US only)." if "404" in str(e) else f"Weather error: {e}"
+            self.failed.emit(msg)
+
+
+class WeatherPage(QWidget):
     """
-    Rich dark-themed NWS Weather Infotainment screen with city search, quick
+    Dark-themed NWS Weather Infotainment screen with city search, quick
     presets, expanded 6-metric telemetry grid, road & visibility advisory banner,
     6-period extended outlook, and a multi-column destination hub.
     """
@@ -233,172 +469,242 @@ class WeatherPage(tk.Frame):
     ERROR = "#ff6b6b"
 
     def __init__(self, parent, controller):
-        super().__init__(parent, bg=self.BG)
+        super().__init__(parent)
         self.controller = controller
         self.coords = None
-        self.recent_cities = []
-        self._refresh_job = None
+        self._threads = set()
+
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.timeout.connect(self._on_auto_refresh)
 
         self._build_ui()
         self.show_manual()
         self.set_status("Select a preset or enter a US city to initialize weather telemetry.")
 
+    def _badge(self, text: str, fg_color: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl.setStyleSheet(
+            f"background-color: {self.PANEL_2}; color: {fg_color}; padding: 3px 8px; border: none;"
+        )
+        return lbl
+
+    def _button(self, text: str, cmd, primary: bool = False) -> QPushButton:
+        bg = self.ACCENT if primary else self.PANEL_2
+        hover_bg = self.ACCENT_HOVER if primary else self.PANEL_HOVER
+        fg = "#07101d" if primary else self.TEXT
+        btn = QPushButton(text)
+        btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        btn.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        btn.setStyleSheet(
+            f"QPushButton {{ background-color: {bg}; color: {fg}; padding: 7px 14px; border: none; }}"
+            f"QPushButton:hover {{ background-color: {hover_bg}; }}"
+        )
+        btn.clicked.connect(cmd)
+        return btn
+
     def _build_ui(self):
-        top = tk.Frame(self, bg=self.PANEL, highlightbackground=self.BORDER, highlightthickness=1)
-        top.pack(fill="x", padx=20, pady=(14, 8))
+        self.setStyleSheet(f"background-color: {self.BG};")
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 14, 20, 12)
+        root.setSpacing(8)
 
-        brand_frame = tk.Frame(top, bg=self.PANEL)
-        brand_frame.pack(side="left", padx=16, pady=10)
-        tk.Label(brand_frame, text="◉", bg=self.PANEL, fg=self.ACCENT, font=("Segoe UI", 14, "bold")).pack(side="left")
-        tk.Label(brand_frame, text=" CarOS", bg=self.PANEL, fg=self.TEXT, font=("Segoe UI", 13, "bold")).pack(side="left")
-        tk.Label(
-            brand_frame, text="  |  WEATHER", bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 10, "bold")
-        ).pack(side="left")
+        # Top Bar
+        top = QFrame(self)
+        top.setStyleSheet(f"QFrame {{ background-color: {self.PANEL}; border: 1px solid {self.BORDER}; }}")
+        top_layout = QHBoxLayout(top)
+        top_layout.setContentsMargins(16, 8, 14, 8)
 
-        pills = tk.Frame(top, bg=self.PANEL)
-        pills.pack(side="left", padx=18)
-        self.cabin_badge = self._badge(pills, "CABIN 72°F", self.MUTED)
-        self.cabin_badge.pack(side="left", padx=4)
-        self.gps_badge = self._badge(pills, "● NWS ONLINE", self.SUCCESS)
-        self.gps_badge.pack(side="left", padx=4)
+        brand_lbl = QLabel("◉")
+        brand_lbl.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))
+        brand_lbl.setStyleSheet(f"color: {self.ACCENT}; border: none; background: transparent;")
+        caros_lbl = QLabel(" CarOS")
+        caros_lbl.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+        caros_lbl.setStyleSheet(f"color: {self.TEXT}; border: none; background: transparent;")
+        wx_lbl = QLabel("  |  WEATHER")
+        wx_lbl.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        wx_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
 
-        right_top = tk.Frame(top, bg=self.PANEL)
-        right_top.pack(side="right", padx=14, pady=8)
+        top_layout.addWidget(brand_lbl)
+        top_layout.addWidget(caros_lbl)
+        top_layout.addWidget(wx_lbl)
+        top_layout.addSpacing(18)
 
-        clock_box = tk.Frame(right_top, bg=self.PANEL)
-        clock_box.pack(side="right", padx=(12, 0))
-        self.clock = tk.Label(clock_box, text="", bg=self.PANEL, fg=self.TEXT, font=("Segoe UI", 13, "bold"), anchor="e")
-        self.clock.pack(anchor="e")
-        self.date_lbl = tk.Label(clock_box, text="", bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 8, "bold"), anchor="e")
-        self.date_lbl.pack(anchor="e")
+        self.cabin_badge = self._badge("CABIN 72°F", self.MUTED)
+        self.gps_badge = self._badge("● NWS ONLINE", self.SUCCESS)
+        top_layout.addWidget(self.cabin_badge)
+        top_layout.addWidget(self.gps_badge)
+        top_layout.addStretch()
 
-        self._button(right_top, "⌂ Home", lambda: self.controller.show_page("welcome")).pack(side="right", padx=4)
-        self._button(right_top, "⛽ Diagnostics", lambda: self.controller.show_page("diagnostics")).pack(side="right", padx=4)
-        self.refresh_btn = self._button(right_top, "↻ Refresh", self.manual_refresh)
-        self.refresh_btn.pack(side="right", padx=4)
-        self._button(right_top, "Change City", self.show_manual).pack(side="right", padx=4)
+        top_layout.addWidget(self._button("Change City", self.show_manual))
+        self.refresh_btn = self._button("↻ Refresh", self.manual_refresh)
+        top_layout.addWidget(self.refresh_btn)
+        top_layout.addWidget(self._button("⛽ Diagnostics", lambda: self.controller.show_page("diagnostics")))
+        top_layout.addWidget(self._button("⌂ Home", lambda: self.controller.show_page("welcome")))
 
-        self.workspace = tk.Frame(self, bg=self.BG)
-        self.workspace.pack(fill="both", expand=True, padx=20, pady=(0, 6))
+        clock_box = QVBoxLayout()
+        clock_box.setSpacing(0)
+        clock_box.setContentsMargins(12, 0, 0, 0)
+        self.clock = QLabel("")
+        self.clock.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.clock.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+        self.clock.setStyleSheet(f"color: {self.TEXT}; border: none; background: transparent;")
+        self.date_lbl = QLabel("")
+        self.date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.date_lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        self.date_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+        clock_box.addWidget(self.clock)
+        clock_box.addWidget(self.date_lbl)
+        top_layout.addLayout(clock_box)
 
-        # --- VIEW A: Main Weather Dashboard ---
-        self.main = tk.Frame(self.workspace, bg=self.BG)
+        root.addWidget(top)
 
-        self.alert_banner = tk.Frame(
-            self.main, bg="#3a161a", highlightbackground="#ff6b6b", highlightthickness=1, padx=14, pady=7
+        # Stacked Workspace (Main vs Manual)
+        self.stack = QStackedWidget(self)
+        self.stack.setStyleSheet(f"background-color: {self.BG};")
+        self.main_view = self._build_main_view()
+        self.manual_view = self._build_manual_view()
+        self.stack.addWidget(self.main_view)
+        self.stack.addWidget(self.manual_view)
+        root.addWidget(self.stack, stretch=1)
+
+        # Footer
+        footer = QHBoxLayout()
+        footer.setContentsMargins(2, 2, 2, 0)
+        self.status = QLabel("")
+        self.status.setFont(QFont("Segoe UI", 9))
+        self.status.setStyleSheet(f"color: {self.MUTED};")
+        src_lbl = QLabel("NWS API · AUTO-REFRESH 15M")
+        src_lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        src_lbl.setStyleSheet(f"color: {self.MUTED};")
+        footer.addWidget(self.status)
+        footer.addStretch()
+        footer.addWidget(src_lbl)
+        root.addLayout(footer)
+
+    def _build_main_view(self) -> QWidget:
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        # Alert Banner
+        self.alert_banner = QFrame()
+        self.alert_banner.hide()
+        self.alert_banner.setStyleSheet(
+            "QFrame { background-color: #3a161a; border: 1px solid #ff6b6b; }"
         )
-        self.alert_title_lbl = tk.Label(
-            self.alert_banner,
-            text="⚠ NWS WEATHER ALERT",
-            bg="#3a161a",
-            fg="#ff6b6b",
-            font=("Segoe UI", 9, "bold"),
-        )
-        self.alert_title_lbl.pack(side="left", padx=(0, 10))
-        self.alert_msg_lbl = tk.Label(
-            self.alert_banner,
-            text="",
-            bg="#3a161a",
-            fg="#ffe3e3",
-            font=("Segoe UI", 9),
-            anchor="w",
-        )
-        self.alert_msg_lbl.pack(side="left", fill="x", expand=True)
+        alert_row = QHBoxLayout(self.alert_banner)
+        alert_row.setContentsMargins(14, 7, 14, 7)
+        self.alert_title_lbl = QLabel("⚠ NWS WEATHER ALERT")
+        self.alert_title_lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        self.alert_title_lbl.setStyleSheet("color: #ff6b6b; border: none; background: transparent;")
+        self.alert_msg_lbl = QLabel("")
+        self.alert_msg_lbl.setFont(QFont("Segoe UI", 9))
+        self.alert_msg_lbl.setStyleSheet("color: #ffe3e3; border: none; background: transparent;")
+        alert_row.addWidget(self.alert_title_lbl)
+        alert_row.addWidget(self.alert_msg_lbl, stretch=1)
+        layout.addWidget(self.alert_banner)
 
-        quick_bar = tk.Frame(self.main, bg=self.PANEL, highlightbackground=self.BORDER, highlightthickness=1)
-        quick_bar.pack(fill="x", pady=(0, 8))
-        tk.Label(
-            quick_bar, text="QUICK CITIES:", bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 8, "bold")
-        ).pack(side="left", padx=(14, 8), pady=7)
+        # Quick Cities Bar
+        quick_bar = QFrame()
+        quick_bar.setStyleSheet(f"QFrame {{ background-color: {self.PANEL}; border: 1px solid {self.BORDER}; }}")
+        q_row = QHBoxLayout(quick_bar)
+        q_row.setContentsMargins(14, 5, 14, 5)
+        q_lbl = QLabel("QUICK CITIES:")
+        q_lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        q_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+        q_row.addWidget(q_lbl)
         for city_name in PRESET_CITIES:
-            chip = tk.Label(
-                quick_bar,
-                text=city_name,
-                bg=self.PANEL_2,
-                fg=self.TEXT,
-                font=("Segoe UI", 8, "bold"),
-                padx=10,
-                pady=3,
-                cursor="hand2",
+            chip = QPushButton(city_name)
+            chip.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            chip.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            chip.setStyleSheet(
+                f"QPushButton {{ background-color: {self.PANEL_2}; color: {self.TEXT}; padding: 3px 10px; border: none; }}"
+                f"QPushButton:hover {{ background-color: {self.PANEL_HOVER}; color: {self.ACCENT}; }}"
             )
-            chip.pack(side="left", padx=3, pady=5)
-            chip.bind("<Button-1>", lambda _e, c=city_name: self._select_preset(c))
-            chip.bind("<Enter>", lambda _e, w=chip: w.config(bg=self.PANEL_HOVER, fg=self.ACCENT))
-            chip.bind("<Leave>", lambda _e, w=chip: w.config(bg=self.PANEL_2, fg=self.TEXT))
+            chip.clicked.connect(lambda _chk=False, c=city_name: self._select_preset(c))
+            q_row.addWidget(chip)
+        q_row.addStretch()
+        layout.addWidget(quick_bar)
 
-        hero = tk.Frame(self.main, bg=self.PANEL, highlightbackground=self.BORDER, highlightthickness=1)
-        hero.pack(fill="both", expand=True, pady=(0, 8))
+        # Hero Panel
+        hero = QFrame()
+        hero.setStyleSheet(f"QFrame {{ background-color: {self.PANEL}; border: 1px solid {self.BORDER}; }}")
+        hero_row = QHBoxLayout(hero)
+        hero_row.setContentsMargins(22, 14, 18, 14)
 
-        icon_wrap = tk.Frame(hero, bg=self.PANEL)
-        icon_wrap.pack(side="left", padx=(22, 10), pady=10)
-        self.icon = tk.Canvas(icon_wrap, width=190, height=190, bg=self.PANEL, highlightthickness=0)
-        self.icon.pack()
+        self.icon_widget = WeatherIconWidget(190, 190, 165, "sun", bg_color=self.PANEL)
+        hero_row.addWidget(self.icon_widget)
+        hero_row.addSpacing(10)
 
-        mid = tk.Frame(hero, bg=self.PANEL)
-        mid.pack(side="left", fill="both", expand=True, pady=14, padx=(0, 12))
+        mid = QVBoxLayout()
+        mid.setSpacing(4)
 
-        loc_row = tk.Frame(mid, bg=self.PANEL)
-        loc_row.pack(fill="x")
-        self.city_lbl = tk.Label(loc_row, text="—", bg=self.PANEL, fg=self.TEXT, font=("Segoe UI", 20, "bold"), anchor="w")
-        self.city_lbl.pack(side="left")
-        self.coords_lbl = tk.Label(loc_row, text="", bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 9), anchor="w")
-        self.coords_lbl.pack(side="left", padx=(10, 0), pady=(6, 0))
+        loc_row = QHBoxLayout()
+        self.city_lbl = QLabel("—")
+        self.city_lbl.setFont(QFont("Segoe UI", 20, QFont.Weight.Bold))
+        self.city_lbl.setStyleSheet(f"color: {self.TEXT}; border: none; background: transparent;")
+        self.coords_lbl = QLabel("")
+        self.coords_lbl.setFont(QFont("Segoe UI", 9))
+        self.coords_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+        loc_row.addWidget(self.city_lbl)
+        loc_row.addWidget(self.coords_lbl)
+        loc_row.addStretch()
+        mid.addLayout(loc_row)
 
-        temp_row = tk.Frame(mid, bg=self.PANEL)
-        temp_row.pack(fill="x", pady=(2, 0))
-        self.temp_lbl = tk.Label(temp_row, text="--°", bg=self.PANEL, fg=self.TEXT, font=("Segoe UI", 60, "bold"), anchor="w")
-        self.temp_lbl.pack(side="left")
+        temp_row = QHBoxLayout()
+        self.temp_lbl = QLabel("--°")
+        self.temp_lbl.setFont(QFont("Segoe UI", 60, QFont.Weight.Bold))
+        self.temp_lbl.setStyleSheet(f"color: {self.TEXT}; border: none; background: transparent;")
+        temp_row.addWidget(self.temp_lbl)
 
-        cond_box = tk.Frame(temp_row, bg=self.PANEL)
-        cond_box.pack(side="left", padx=(16, 0), pady=(12, 0))
-        self.cond_lbl = tk.Label(
-            cond_box, text="Awaiting Data", bg=self.PANEL, fg=self.ACCENT, font=("Segoe UI", 15, "bold"), anchor="w"
-        )
-        self.cond_lbl.pack(anchor="w")
-        self.period_lbl = tk.Label(
-            cond_box, text="Current Conditions", bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 10), anchor="w"
-        )
-        self.period_lbl.pack(anchor="w")
+        cond_box = QVBoxLayout()
+        cond_box.setContentsMargins(16, 12, 0, 0)
+        self.cond_lbl = QLabel("Awaiting Data")
+        self.cond_lbl.setFont(QFont("Segoe UI", 15, QFont.Weight.Bold))
+        self.cond_lbl.setStyleSheet(f"color: {self.ACCENT}; border: none; background: transparent;")
+        self.period_lbl = QLabel("Current Conditions")
+        self.period_lbl.setFont(QFont("Segoe UI", 10))
+        self.period_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+        cond_box.addWidget(self.cond_lbl)
+        cond_box.addWidget(self.period_lbl)
+        temp_row.addLayout(cond_box)
+        temp_row.addStretch()
+        mid.addLayout(temp_row)
 
-        self.advisory_box = tk.Frame(
-            mid, bg=self.PANEL_2, padx=12, pady=7, highlightbackground=self.BORDER, highlightthickness=1
-        )
-        self.advisory_box.pack(fill="x", pady=(8, 6))
-        self.advisory_badge = tk.Label(
-            self.advisory_box,
-            text="ROAD ADVISORY",
-            bg=self.PANEL_2,
-            fg=self.SUCCESS,
-            font=("Segoe UI", 8, "bold"),
-        )
-        self.advisory_badge.pack(side="left", padx=(0, 10))
-        self.advisory_text = tk.Label(
-            self.advisory_box,
-            text="Clear road visibility and favorable traction conditions.",
-            bg=self.PANEL_2,
-            fg=self.TEXT,
-            font=("Segoe UI", 9),
-            anchor="w",
-        )
-        self.advisory_text.pack(side="left", fill="x", expand=True)
+        adv_frame = QFrame()
+        adv_frame.setStyleSheet(f"QFrame {{ background-color: {self.PANEL_2}; border: 1px solid {self.BORDER}; }}")
+        adv_row = QHBoxLayout(adv_frame)
+        adv_row.setContentsMargins(12, 7, 12, 7)
+        self.advisory_badge = QLabel("● ROAD ADVISORY")
+        self.advisory_badge.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        self.advisory_badge.setStyleSheet(f"color: {self.SUCCESS}; border: none; background: transparent;")
+        self.advisory_text = QLabel("Clear road visibility and favorable traction conditions.")
+        self.advisory_text.setFont(QFont("Segoe UI", 9))
+        self.advisory_text.setStyleSheet(f"color: {self.TEXT}; border: none; background: transparent;")
+        adv_row.addWidget(self.advisory_badge)
+        adv_row.addWidget(self.advisory_text, stretch=1)
+        mid.addWidget(adv_frame)
 
-        detail_box = tk.Frame(mid, bg=self.PANEL_2, padx=12, pady=8)
-        detail_box.pack(fill="both", expand=True)
-        self.detail_lbl = tk.Label(
-            detail_box,
-            text="Forecast summary will appear here once location telemetry is loaded.",
-            bg=self.PANEL_2,
-            fg=self.MUTED,
-            font=("Segoe UI", 9),
-            anchor="nw",
-            justify="left",
-            wraplength=460,
-        )
-        self.detail_lbl.pack(fill="both", expand=True)
+        detail_frame = QFrame()
+        detail_frame.setStyleSheet(f"QFrame {{ background-color: {self.PANEL_2}; border: none; }}")
+        d_lay = QVBoxLayout(detail_frame)
+        d_lay.setContentsMargins(12, 8, 12, 8)
+        self.detail_lbl = QLabel("Forecast summary will appear here once location telemetry is loaded.")
+        self.detail_lbl.setWordWrap(True)
+        self.detail_lbl.setFont(QFont("Segoe UI", 9))
+        self.detail_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+        d_lay.addWidget(self.detail_lbl)
+        mid.addWidget(detail_frame, stretch=1)
 
-        stats_grid = tk.Frame(hero, bg=self.PANEL)
-        stats_grid.pack(side="right", padx=18, pady=14)
+        hero_row.addLayout(mid, stretch=1)
+        hero_row.addSpacing(12)
 
+        # 6-Metric Stats Grid
+        stats_grid = QGridLayout()
+        stats_grid.setSpacing(8)
         self.stat_vals = {}
         metrics = [
             ("Wind", "WIND SPEED"),
@@ -410,260 +716,246 @@ class WeatherPage(tk.Frame):
         ]
         for idx, (key, title) in enumerate(metrics):
             r, c_idx = divmod(idx, 2)
-            box = tk.Frame(
-                stats_grid, bg=self.PANEL_2, padx=14, pady=9, highlightbackground=self.BORDER, highlightthickness=1
-            )
-            box.grid(row=r, column=c_idx, padx=5, pady=4, sticky="nsew")
-            tk.Label(box, text=title, bg=self.PANEL_2, fg=self.MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
-            v = tk.Label(box, text="--", bg=self.PANEL_2, fg=self.TEXT, font=("Segoe UI", 13, "bold"), width=11, anchor="w")
-            v.pack(anchor="w", pady=(2, 0))
-            self.stat_vals[key] = v
+            box = QFrame()
+            box.setStyleSheet(f"QFrame {{ background-color: {self.PANEL_2}; border: 1px solid {self.BORDER}; }}")
+            b_lay = QVBoxLayout(box)
+            b_lay.setContentsMargins(14, 9, 14, 9)
+            b_lay.setSpacing(2)
+            t_lbl = QLabel(title)
+            t_lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            t_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+            v_lbl = QLabel("--")
+            v_lbl.setMinimumWidth(110)
+            v_lbl.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+            v_lbl.setStyleSheet(f"color: {self.TEXT}; border: none; background: transparent;")
+            b_lay.addWidget(t_lbl)
+            b_lay.addWidget(v_lbl)
+            stats_grid.addWidget(box, r, c_idx)
+            self.stat_vals[key] = v_lbl
+        hero_row.addLayout(stats_grid)
 
-        spark_card = tk.Frame(self.main, bg=self.PANEL, highlightbackground=self.BORDER, highlightthickness=1, padx=14, pady=8)
-        spark_card.pack(fill="x", pady=(0, 8))
+        layout.addWidget(hero, stretch=1)
 
-        spark_head = tk.Frame(spark_card, bg=self.PANEL)
-        spark_head.pack(fill="x", pady=(0, 4))
-        tk.Label(
-            spark_head, text="12-HOUR TEMPERATURE TREND", bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 8, "bold")
-        ).pack(side="left")
-        self.spark_range_lbl = tk.Label(
-            spark_head, text="HOURLY FORECAST CURVE", bg=self.PANEL, fg=self.ACCENT, font=("Segoe UI", 8, "bold")
-        ).pack(side="right")
+        # 12-Hour Sparkline Card
+        spark_card = QFrame()
+        spark_card.setStyleSheet(f"QFrame {{ background-color: {self.PANEL}; border: 1px solid {self.BORDER}; }}")
+        s_lay = QVBoxLayout(spark_card)
+        s_lay.setContentsMargins(14, 8, 14, 8)
+        s_lay.setSpacing(4)
 
-        self.spark_canvas = tk.Canvas(spark_card, height=64, bg=self.PANEL, highlightthickness=0)
-        self.spark_canvas.pack(fill="x")
-        self._last_hourly = []
-        self.spark_canvas.bind("<Configure>", lambda _e: self._draw_sparkline(self._last_hourly))
+        s_head = QHBoxLayout()
+        s_title = QLabel("12-HOUR TEMPERATURE TREND")
+        s_title.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        s_title.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+        self.spark_range_lbl = QLabel("HOURLY FORECAST CURVE")
+        self.spark_range_lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        self.spark_range_lbl.setStyleSheet(f"color: {self.ACCENT}; border: none; background: transparent;")
+        s_head.addWidget(s_title)
+        s_head.addStretch()
+        s_head.addWidget(self.spark_range_lbl)
+        s_lay.addLayout(s_head)
 
-        strip_header = tk.Frame(self.main, bg=self.BG)
-        strip_header.pack(fill="x", pady=(0, 5))
-        tk.Label(strip_header, text="EXTENDED OUTLOOK", bg=self.BG, fg=self.MUTED, font=("Segoe UI", 9, "bold")).pack(
-            side="left"
-        )
-        self.outlook_hint = tk.Label(
-            strip_header, text="6-PERIOD NATIONAL WEATHER SERVICE FORECAST", bg=self.BG, fg=self.MUTED, font=("Segoe UI", 8)
-        )
-        self.outlook_hint.pack(side="right")
+        self.spark_widget = SparklineWidget(spark_card)
+        s_lay.addWidget(self.spark_widget)
+        layout.addWidget(spark_card)
 
-        self.strip = tk.Frame(self.main, bg=self.BG)
-        self.strip.pack(fill="x")
+        # Extended Outlook Header & 6 Cards
+        strip_header = QHBoxLayout()
+        out_lbl = QLabel("EXTENDED OUTLOOK")
+        out_lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        out_lbl.setStyleSheet(f"color: {self.MUTED};")
+        hint_lbl = QLabel("6-PERIOD NATIONAL WEATHER SERVICE FORECAST")
+        hint_lbl.setFont(QFont("Segoe UI", 8))
+        hint_lbl.setStyleSheet(f"color: {self.MUTED};")
+        strip_header.addWidget(out_lbl)
+        strip_header.addStretch()
+        strip_header.addWidget(hint_lbl)
+        layout.addLayout(strip_header)
+
+        strip_row = QHBoxLayout()
+        strip_row.setSpacing(8)
         self.cards = []
-        for i in range(6):
-            card = tk.Frame(
-                self.strip, bg=self.PANEL, padx=8, pady=9, highlightbackground=self.BORDER, highlightthickness=1
-            )
-            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 4, 0 if i == 5 else 4))
-            self.strip.columnconfigure(i, weight=1, uniform="c")
+        for _ in range(6):
+            card = QFrame()
+            card.setStyleSheet(f"QFrame {{ background-color: {self.PANEL}; border: 1px solid {self.BORDER}; }}")
+            c_lay = QVBoxLayout(card)
+            c_lay.setContentsMargins(8, 9, 8, 9)
+            c_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            c_lay.setSpacing(2)
 
-            name = tk.Label(card, text="—", bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 9, "bold"))
-            name.pack()
-            cv = tk.Canvas(card, width=68, height=52, bg=self.PANEL, highlightthickness=0)
-            cv.pack(pady=2)
-            temp = tk.Label(card, text="--°", bg=self.PANEL, fg=self.TEXT, font=("Segoe UI", 14, "bold"))
-            temp.pack()
-            sub = tk.Label(card, text="—", bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 8))
-            sub.pack(pady=(2, 0))
-            self.cards.append((name, cv, temp, sub))
+            name_lbl = QLabel("—")
+            name_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            name_lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            name_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
 
-        # --- VIEW B: Rich Destination Weather Hub ---
-        self.manual = tk.Frame(self.workspace, bg=self.BG)
-        self.manual.grid_columnconfigure(0, weight=13, uniform="wmanual")
-        self.manual.grid_columnconfigure(1, weight=10, uniform="wmanual")
-        self.manual.grid_rowconfigure(0, weight=1)
+            icon_w = WeatherIconWidget(68, 52, 44, "sun", bg_color=self.PANEL)
 
-        left_search = tk.Frame(self.manual, bg=self.PANEL, highlightbackground=self.BORDER, highlightthickness=1)
-        left_search.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+            temp_lbl = QLabel("--°")
+            temp_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            temp_lbl.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))
+            temp_lbl.setStyleSheet(f"color: {self.TEXT}; border: none; background: transparent;")
 
-        search_inner = tk.Frame(left_search, bg=self.PANEL)
-        search_inner.place(relx=0.5, rely=0.5, anchor="center")
+            sub_lbl = QLabel("—")
+            sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            sub_lbl.setFont(QFont("Segoe UI", 8))
+            sub_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
 
-        tk.Label(
-            search_inner, text="DESTINATION WEATHER TELEMETRY", bg=self.PANEL, fg=self.ACCENT, font=("Segoe UI", 10, "bold")
-        ).pack()
-        tk.Label(
-            search_inner, text="Where are you heading?", bg=self.PANEL, fg=self.TEXT, font=("Segoe UI", 22, "bold")
-        ).pack(pady=(4, 4))
-        tk.Label(
-            search_inner,
-            text="Enter a US city and state (e.g. Austin, TX) to sync live NWS radar & road conditions",
-            bg=self.PANEL,
-            fg=self.MUTED,
-            font=("Segoe UI", 10),
-        ).pack()
+            c_lay.addWidget(name_lbl)
+            c_lay.addWidget(icon_w, alignment=Qt.AlignmentFlag.AlignCenter)
+            c_lay.addWidget(temp_lbl)
+            c_lay.addWidget(sub_lbl)
+            strip_row.addWidget(card, stretch=1)
+            self.cards.append((name_lbl, icon_w, temp_lbl, sub_lbl))
 
-        entry_wrap = tk.Frame(
-            search_inner, bg=self.PANEL_2, highlightbackground=self.BORDER, highlightthickness=1, padx=12, pady=4
-        )
-        entry_wrap.pack(pady=18)
-        self.entry = tk.Entry(
-            entry_wrap,
-            font=("Segoe UI", 16),
-            bg=self.PANEL_2,
-            fg=self.TEXT,
-            insertbackground=self.TEXT,
-            relief="flat",
-            justify="center",
-            width=26,
-        )
-        self.entry.pack(ipady=4)
-        self.entry.bind("<Return>", lambda _e: self.submit_city())
+        layout.addLayout(strip_row)
+        return w
 
-        self._button(search_inner, "Sync Weather Telemetry", self.submit_city, primary=True).pack()
+    def _build_manual_view(self) -> QWidget:
+        w = QWidget()
+        layout = QHBoxLayout(w)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
 
-        preset_wrap = tk.Frame(search_inner, bg=self.PANEL)
-        preset_wrap.pack(pady=(26, 0))
-        tk.Label(
-            preset_wrap, text="POPULAR ROUTE HUBS", bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 8, "bold")
-        ).pack(pady=(0, 8))
-        btn_row = tk.Frame(preset_wrap, bg=self.PANEL)
-        btn_row.pack()
+        # Left Search Card
+        left = QFrame()
+        left.setStyleSheet(f"QFrame {{ background-color: {self.PANEL}; border: 1px solid {self.BORDER}; }}")
+        l_lay = QVBoxLayout(left)
+        l_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        tag = QLabel("DESTINATION WEATHER TELEMETRY")
+        tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        tag.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        tag.setStyleSheet(f"color: {self.ACCENT}; border: none; background: transparent;")
+
+        heading = QLabel("Where are you heading?")
+        heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        heading.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
+        heading.setStyleSheet(f"color: {self.TEXT}; border: none; background: transparent;")
+
+        sub = QLabel("Enter a US city and state (e.g. Austin, TX) to sync live NWS radar & road conditions")
+        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub.setFont(QFont("Segoe UI", 10))
+        sub.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+
+        entry_wrap = QFrame()
+        entry_wrap.setStyleSheet(f"QFrame {{ background-color: {self.PANEL_2}; border: 1px solid {self.BORDER}; }}")
+        e_lay = QHBoxLayout(entry_wrap)
+        e_lay.setContentsMargins(12, 4, 12, 4)
+
+        self.entry = QLineEdit()
+        self.entry.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.entry.setFixedWidth(320)
+        self.entry.setFont(QFont("Segoe UI", 16))
+        self.entry.setStyleSheet(f"QLineEdit {{ background: {self.PANEL_2}; color: {self.TEXT}; border: none; padding: 4px; }}")
+        self.entry.returnPressed.connect(self.submit_city)
+        e_lay.addWidget(self.entry)
+
+        sync_btn = self._button("Sync Weather Telemetry", self.submit_city, primary=True)
+
+        preset_lbl = QLabel("POPULAR ROUTE HUBS")
+        preset_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        preset_lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        preset_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+
+        preset_row = QHBoxLayout()
+        preset_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
         for city_name in PRESET_CITIES:
-            self._button(btn_row, city_name, lambda c=city_name: self._select_preset(c)).pack(side="left", padx=4)
+            preset_row.addWidget(self._button(city_name, lambda _chk=False, c=city_name: self._select_preset(c)))
 
-        right_hub = tk.Frame(self.manual, bg=self.PANEL, highlightbackground=self.BORDER, highlightthickness=1, padx=22, pady=20)
-        right_hub.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        l_lay.addWidget(tag)
+        l_lay.addWidget(heading)
+        l_lay.addWidget(sub)
+        l_lay.addSpacing(18)
+        l_lay.addWidget(entry_wrap, alignment=Qt.AlignmentFlag.AlignCenter)
+        l_lay.addSpacing(14)
+        l_lay.addWidget(sync_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+        l_lay.addSpacing(26)
+        l_lay.addWidget(preset_lbl)
+        l_lay.addSpacing(8)
+        l_lay.addLayout(preset_row)
 
-        tk.Label(
-            right_hub, text="FEATURED CORRIDORS", bg=self.PANEL, fg=self.ACCENT, font=("Segoe UI", 10, "bold")
-        ).pack(anchor="w")
-        tk.Label(
-            right_hub,
-            text="Tap any corridor below for instant NWS weather & road traction briefing",
-            bg=self.PANEL,
-            fg=self.MUTED,
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", pady=(2, 14))
+        # Right Featured Corridors Card
+        right = QFrame()
+        right.setStyleSheet(f"QFrame {{ background-color: {self.PANEL}; border: 1px solid {self.BORDER}; }}")
+        r_lay = QVBoxLayout(right)
+        r_lay.setContentsMargins(22, 20, 22, 20)
+
+        r_tag = QLabel("FEATURED CORRIDORS")
+        r_tag.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        r_tag.setStyleSheet(f"color: {self.ACCENT}; border: none; background: transparent;")
+        r_sub = QLabel("Tap any corridor below for instant NWS weather & road traction briefing")
+        r_sub.setFont(QFont("Segoe UI", 9))
+        r_sub.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+        r_lay.addWidget(r_tag)
+        r_lay.addWidget(r_sub)
+        r_lay.addSpacing(12)
 
         corridors = [
-            ("South Gull Lake, MI", "Local Region  •  Great Lakes Corridor", "partly"),
+            ("Richland, MI", "Local Region  •  Great Lakes Corridor", "partly"),
             ("Denver, CO", "Mountain Pass  •  I-70 Elevation Route", "snow"),
             ("Austin, TX", "Central Texas  •  I-35 Corridor", "sun"),
             ("Seattle, WA", "Pacific Northwest  •  I-5 Coastal Route", "rain"),
         ]
         for city_label, desc, icon_kind in corridors:
-            card = tk.Frame(
-                right_hub,
-                bg=self.PANEL_2,
-                highlightbackground=self.BORDER,
-                highlightthickness=1,
-                padx=14,
-                pady=10,
-                cursor="hand2",
-            )
-            card.pack(fill="x", pady=5)
+            c_card = CorridorCard(city_label, desc, icon_kind)
+            c_card.clicked.connect(self._select_preset)
+            r_lay.addWidget(c_card)
 
-            cv = tk.Canvas(card, width=42, height=42, bg=self.PANEL_2, highlightthickness=0, cursor="hand2")
-            cv.pack(side="left", padx=(0, 12))
-            draw_weather_icon(cv, 21, 21, 34, icon_kind, bg_color=self.PANEL_2)
+        r_lay.addStretch()
 
-            txt_box = tk.Frame(card, bg=self.PANEL_2, cursor="hand2")
-            txt_box.pack(side="left", fill="x", expand=True)
-            t_lbl = tk.Label(
-                txt_box, text=city_label, bg=self.PANEL_2, fg=self.TEXT, font=("Segoe UI", 11, "bold"), anchor="w", cursor="hand2"
-            )
-            t_lbl.pack(anchor="w")
-            d_lbl = tk.Label(
-                txt_box, text=desc, bg=self.PANEL_2, fg=self.MUTED, font=("Segoe UI", 9), anchor="w", cursor="hand2"
-            )
-            d_lbl.pack(anchor="w")
+        info_strip = QFrame()
+        info_strip.setStyleSheet(f"QFrame {{ background-color: {self.PANEL_2}; border: 1px solid {self.BORDER}; }}")
+        i_lay = QVBoxLayout(info_strip)
+        i_lay.setContentsMargins(14, 10, 14, 10)
+        i_title = QLabel("LIVE TELEMETRY FEEDS")
+        i_title.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        i_title.setStyleSheet(f"color: {self.SUCCESS}; border: none; background: transparent;")
+        i_desc = QLabel("Hourly temperature, wind vectors, dewpoint, precipitation probability & 6-period outlook.")
+        i_desc.setWordWrap(True)
+        i_desc.setFont(QFont("Segoe UI", 9))
+        i_desc.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
+        i_lay.addWidget(i_title)
+        i_lay.addWidget(i_desc)
+        r_lay.addWidget(info_strip)
 
-            go_lbl = tk.Label(
-                card, text="LOAD →", bg=self.PANEL_2, fg=self.ACCENT, font=("Segoe UI", 9, "bold"), cursor="hand2"
-            )
-            go_lbl.pack(side="right")
+        layout.addWidget(left, stretch=13)
+        layout.addWidget(right, stretch=10)
+        return w
 
-            def _bind_corridor(w_list, target_city):
-                def on_in(_e):
-                    card.config(bg=self.PANEL_HOVER, highlightbackground=self.ACCENT)
-                    cv.config(bg=self.PANEL_HOVER)
-                    for w in w_list:
-                        w.config(bg=self.PANEL_HOVER)
+    def _run_worker(self, worker: QThread):
+        self._threads.add(worker)
+        worker.finished.connect(lambda w=worker: self._threads.discard(w))
+        worker.start()
 
-                def on_out(_e):
-                    card.config(bg=self.PANEL_2, highlightbackground=self.BORDER)
-                    cv.config(bg=self.PANEL_2)
-                    for w in w_list:
-                        w.config(bg=self.PANEL_2)
-
-                for w in [card, cv] + w_list:
-                    w.bind("<Button-1>", lambda _e, c=target_city: self._select_preset(c))
-                    w.bind("<Enter>", on_in)
-                    w.bind("<Leave>", on_out)
-
-            _bind_corridor([txt_box, t_lbl, d_lbl, go_lbl], city_label)
-
-        info_strip = tk.Frame(
-            right_hub, bg=self.PANEL_2, highlightbackground=self.BORDER, highlightthickness=1, padx=14, pady=10
-        )
-        info_strip.pack(fill="x", side="bottom", pady=(10, 0))
-        tk.Label(
-            info_strip, text="LIVE TELEMETRY FEEDS", bg=self.PANEL_2, fg=self.SUCCESS, font=("Segoe UI", 8, "bold")
-        ).pack(anchor="w")
-        tk.Label(
-            info_strip,
-            text="Hourly temperature, wind vectors, dewpoint, precipitation probability & 6-period outlook.",
-            bg=self.PANEL_2,
-            fg=self.MUTED,
-            font=("Segoe UI", 9),
-            wraplength=420,
-            justify="left",
-        ).pack(anchor="w", pady=(2, 0))
-
-        footer = tk.Frame(self, bg=self.BG)
-        footer.pack(fill="x", padx=22, pady=(2, 12))
-        self.status = tk.Label(footer, text="", bg=self.BG, fg=self.MUTED, font=("Segoe UI", 9), anchor="w")
-        self.status.pack(side="left")
-        tk.Label(footer, text="NWS API · AUTO-REFRESH 15M", bg=self.BG, fg=self.MUTED, font=("Segoe UI", 8, "bold")).pack(
-            side="right"
-        )
-
-    def _badge(self, parent, text, fg_color):
-        return tk.Label(
-            parent, text=text, bg=self.PANEL_2, fg=fg_color, font=("Segoe UI", 8, "bold"), padx=8, pady=3
-        )
-
-    def _button(self, parent, text, cmd, primary=False):
-        bg = self.ACCENT if primary else self.PANEL_2
-        hover_bg = self.ACCENT_HOVER if primary else self.PANEL_HOVER
-        fg = "#07101d" if primary else self.TEXT
-        b = tk.Label(
-            parent, text=text, bg=bg, fg=fg, font=("Segoe UI", 10, "bold"), padx=14, pady=7, cursor="hand2"
-        )
-        b.bind("<Button-1>", lambda _e: cmd())
-        b.bind("<Enter>", lambda _e: b.config(bg=hover_bg))
-        b.bind("<Leave>", lambda _e: b.config(bg=bg))
-        return b
-
-    def _select_preset(self, city_name):
-        self.entry.delete(0, "end")
-        self.entry.insert(0, city_name)
+    def _select_preset(self, city_name: str):
+        self.entry.setText(city_name)
         self.submit_city()
 
-    def update_clock(self, now):
-        self.clock.config(text=now.strftime("%I:%M %p").lstrip("0"))
-        self.date_lbl.config(text=now.strftime("%a, %b %d").upper())
+    def update_clock(self, now: datetime):
+        self.clock.setText(now.strftime("%I:%M %p").lstrip("0"))
+        self.date_lbl.setText(now.strftime("%a, %b %d").upper())
 
-    def sync_cabin_temp(self, temp_f):
-        self.cabin_badge.config(text=f"CABIN {temp_f}°F")
+    def sync_cabin_temp(self, temp_f: int):
+        self.cabin_badge.setText(f"CABIN {temp_f}°F")
 
     def on_show(self):
-        self.sync_cabin_temp(self.controller.shared_cabin_temp)
-        if self.manual.winfo_ismapped():
-            self.entry.focus_set()
+        cabin_temp = getattr(self.controller, "shared_cabin_temp", None)
+        if cabin_temp is not None:
+            self.sync_cabin_temp(cabin_temp)
+        if self.stack.currentWidget() is self.manual_view:
+            self.entry.setFocus()
 
-    def set_status(self, msg, error=False):
-        self.status.config(text=msg, fg=self.ERROR if error else self.MUTED)
+    def set_status(self, msg: str, error: bool = False):
+        self.status.setText(msg)
+        self.status.setStyleSheet(f"color: {self.ERROR if error else self.MUTED};")
 
     def show_manual(self):
-        self.main.pack_forget()
-        self.manual.pack(fill="both", expand=True)
-        self.entry.focus_set()
-        self.entry.select_range(0, "end")
+        self.stack.setCurrentWidget(self.manual_view)
+        self.entry.setFocus()
+        self.entry.selectAll()
 
     def show_main(self):
-        self.manual.pack_forget()
-        self.main.pack(fill="both", expand=True)
+        self.stack.setCurrentWidget(self.main_view)
 
     def manual_refresh(self):
         if self.coords:
@@ -671,182 +963,153 @@ class WeatherPage(tk.Frame):
         else:
             self.set_status("Select a city first before refreshing.", error=True)
 
+    def _on_auto_refresh(self):
+        if self.coords:
+            self.load_weather(*self.coords)
+
     def submit_city(self):
-        q = self.entry.get().strip()
+        q = self.entry.text().strip()
         if not q:
             self.set_status("Please type a city name.", error=True)
             return
         self.set_status(f"Looking up coordinates for {q}…")
-        threading.Thread(target=self._geocode_worker, args=(q,), daemon=True).start()
+        geo_worker = GeocodeWorker(q)
+        geo_worker.finished_ok.connect(self.load_weather)
+        geo_worker.failed.connect(lambda msg: self.set_status(msg, error=True))
+        self._run_worker(geo_worker)
 
-    def _geocode_worker(self, q):
-        try:
-            lat, lon = geocode_city(q)
-        except Exception as e:
-            msg = str(e)
-            self.after(0, lambda: self.set_status(msg, error=True))
-            return
-        self.after(0, lambda: self.load_weather(lat, lon))
-
-    def load_weather(self, lat, lon):
+    def load_weather(self, lat: float, lon: float):
         self.coords = (lat, lon)
         self.set_status("Syncing telemetry with National Weather Service…")
-        threading.Thread(target=self._weather_worker, args=(lat, lon), daemon=True).start()
+        wx_worker = WeatherFetchWorker(lat, lon)
+        wx_worker.finished_ok.connect(self.render)
+        wx_worker.failed.connect(self._weather_failed)
+        self._run_worker(wx_worker)
 
-    def _weather_worker(self, lat, lon):
-        try:
-            data = fetch_weather(lat, lon)
-        except Exception as e:
-            msg = "NWS has no data for this location (US only)." if "404" in str(e) else f"Weather error: {e}"
-            self.after(0, lambda: self._weather_failed(msg))
-            return
-        self.after(0, lambda: self.render(data))
-
-    def _weather_failed(self, msg):
+    def _weather_failed(self, msg: str):
         self.show_manual()
         self.set_status(msg, error=True)
 
-    def render(self, data):
+    def render(self, data: dict):
+        if not isinstance(data, dict) or not isinstance(data.get("now"), dict):
+            self._weather_failed("Received incomplete weather telemetry.")
+            return
+
         self.show_main()
         now = data["now"]
-        daily = data["daily"]
-        hourly = data.get("hourly") or []
-        alerts = data.get("alerts") or []
+        daily = [p for p in (data.get("daily") or []) if isinstance(p, dict)]
+        hourly = [p for p in (data.get("hourly") or []) if isinstance(p, dict)]
+        alerts = [a for a in (data.get("alerts") or []) if isinstance(a, dict)]
 
         if alerts:
             top_alert = alerts[0]
             extra = f" (+{len(alerts) - 1} more)" if len(alerts) > 1 else ""
-            self.alert_title_lbl.config(text=f"⚠ {top_alert['event'].upper()}{extra}")
-            self.alert_msg_lbl.config(text=top_alert["headline"] or "Active National Weather Service alert in effect.")
-            if not self.alert_banner.winfo_ismapped():
-                self.alert_banner.pack(fill="x", pady=(0, 8), before=self.main.winfo_children()[1])
+            self.alert_title_lbl.setText(f"⚠ {str(top_alert.get('event') or 'Weather Alert').upper()}{extra}")
+            self.alert_msg_lbl.setText(str(top_alert.get("headline") or "Active National Weather Service alert in effect."))
+            self.alert_banner.show()
         else:
-            self.alert_banner.pack_forget()
+            self.alert_banner.hide()
 
-        self.city_lbl.config(text=data["city"])
+        city_name = str(data.get("city") or "Unknown Location")
+        self.city_lbl.setText(city_name)
         if self.coords:
-            self.coords_lbl.config(text=f"({self.coords[0]:.2f}°, {self.coords[1]:.2f}°)")
+            self.coords_lbl.setText(f"({self.coords[0]:.2f}°, {self.coords[1]:.2f}°)")
 
-        temp_val = now["temperature"]
-        unit = now["temperatureUnit"]
-        self.temp_lbl.config(text=f"{temp_val}°{unit}")
-        self.cond_lbl.config(text=now["shortForecast"])
-        self.period_lbl.config(text="Daytime Telemetry" if now.get("isDaytime", True) else "Nighttime Telemetry")
+        temp_raw = now.get("temperature")
+        temp_val = temp_raw if isinstance(temp_raw, (int, float)) else 0
+        unit = str(now.get("temperatureUnit") or "F")
+        short_cond = str(now.get("shortForecast") or "Unavailable")
+        is_day = bool(now.get("isDaytime", True))
 
-        self.controller.set_live_outside_weather(temp_val, data["city"])
+        self.temp_lbl.setText(f"{temp_val:.0f}°{unit}" if isinstance(temp_raw, (int, float)) else "--°")
+        self.cond_lbl.setText(short_cond)
+        self.period_lbl.setText("Daytime Telemetry" if is_day else "Nighttime Telemetry")
+
+        if hasattr(self.controller, "set_live_outside_weather") and isinstance(temp_raw, (int, float)):
+            self.controller.set_live_outside_weather(temp_val, city_name)
 
         adv_title, adv_msg, adv_color = compute_road_advisory(now)
-        self.advisory_badge.config(text=f"● {adv_title}", fg=adv_color)
-        self.advisory_text.config(text=adv_msg)
+        self.advisory_badge.setText(f"● {adv_title}")
+        self.advisory_badge.setStyleSheet(f"color: {adv_color}; border: none; background: transparent;")
+        self.advisory_text.setText(adv_msg)
 
         if daily and daily[0].get("detailedForecast"):
-            self.detail_lbl.config(text=daily[0]["detailedForecast"], fg=self.TEXT)
+            self.detail_lbl.setText(str(daily[0]["detailedForecast"]))
+            self.detail_lbl.setStyleSheet(f"color: {self.TEXT}; border: none; background: transparent;")
         else:
-            self.detail_lbl.config(text=f"Current conditions: {now['shortForecast']}.", fg=self.MUTED)
+            self.detail_lbl.setText(f"Current conditions: {short_cond}.")
+            self.detail_lbl.setStyleSheet(f"color: {self.MUTED}; border: none; background: transparent;")
 
-        self.icon.delete("all")
-        draw_weather_icon(
-            self.icon, 95, 95, 165, classify_weather(now["shortForecast"], now.get("isDaytime", True)), bg_color=self.PANEL
-        )
+        self.icon_widget.set_icon(classify_weather(short_cond, is_day), self.PANEL)
 
-        pop = (now.get("probabilityOfPrecipitation") or {}).get("value") or 0
-        hum = (now.get("relativeHumidity") or {}).get("value")
-        dew = (now.get("dewpoint") or {}).get("value")
+        pop_val = (now.get("probabilityOfPrecipitation") or {}).get("value")
+        pop = pop_val if isinstance(pop_val, (int, float)) else 0
+        hum_val = (now.get("relativeHumidity") or {}).get("value")
+        hum = hum_val if isinstance(hum_val, (int, float)) else None
+        dew_val = (now.get("dewpoint") or {}).get("value")
+        dew = dew_val if isinstance(dew_val, (int, float)) else None
 
-        self.stat_vals["Wind"].config(text=f"{now['windSpeed']} {now['windDirection']}")
-        self.stat_vals["Humidity"].config(text=f"{hum:.0f}%" if hum is not None else "--")
-        self.stat_vals["Rain chance"].config(text=f"{pop:.0f}%")
+        wind_speed = str(now.get("windSpeed") or "--")
+        wind_dir = str(now.get("windDirection") or "").strip()
+        self.stat_vals["Wind"].setText(f"{wind_speed} {wind_dir}".strip())
+        self.stat_vals["Humidity"].setText(f"{hum:.0f}%" if hum is not None else "--")
+        self.stat_vals["Rain chance"].setText(f"{pop:.0f}%")
+
         if dew is not None:
             dew_f = (dew * 9 / 5) + 32
-            self.stat_vals["Dewpoint"].config(text=f"{dew_f:.0f}°F")
+            self.stat_vals["Dewpoint"].setText(f"{dew_f:.0f}°F")
         else:
-            self.stat_vals["Dewpoint"].config(text="--")
+            self.stat_vals["Dewpoint"].setText("--")
 
-        nums = [int(tok) for tok in now.get("windSpeed", "").split() if tok.isdigit()]
+        nums = [int(tok) for tok in wind_speed.split() if tok.isdigit()]
         wind_mph = max(nums) if nums else 0
-        if temp_val <= 50 and wind_mph > 3:
-            feels = round(
-                35.74 + 0.6215 * temp_val - 35.75 * (wind_mph ** 0.16) + 0.4275 * temp_val * (wind_mph ** 0.16)
-            )
-        elif temp_val >= 80 and hum is not None and hum >= 40:
-            feels = round(temp_val + 0.1 * (hum - 40))
+        if isinstance(temp_raw, (int, float)):
+            if temp_val <= 50 and wind_mph > 3:
+                feels = round(
+                    35.74 + 0.6215 * temp_val - 35.75 * (wind_mph ** 0.16) + 0.4275 * temp_val * (wind_mph ** 0.16)
+                )
+            elif temp_val >= 80 and hum is not None and hum >= 40:
+                feels = round(temp_val + 0.1 * (hum - 40))
+            else:
+                feels = round(temp_val)
+            self.stat_vals["Feels Like"].setText(f"{feels}°{unit}")
         else:
-            feels = temp_val
-        self.stat_vals["Feels Like"].config(text=f"{feels}°{unit}")
+            self.stat_vals["Feels Like"].setText("--")
 
-        if len(daily) >= 2:
-            temps = [p["temperature"] for p in daily[:2]]
-            self.stat_vals["High / Low"].config(text=f"{max(temps)}° / {min(temps)}°")
+        two_day_temps = [p["temperature"] for p in daily[:2] if isinstance(p.get("temperature"), (int, float))]
+        if len(two_day_temps) >= 2:
+            self.stat_vals["High / Low"].setText(f"{max(two_day_temps):.0f}° / {min(two_day_temps):.0f}°")
+        elif len(two_day_temps) == 1:
+            self.stat_vals["High / Low"].setText(f"{two_day_temps[0]:.0f}°")
+        elif isinstance(temp_raw, (int, float)):
+            self.stat_vals["High / Low"].setText(f"{temp_val:.0f}°")
         else:
-            self.stat_vals["High / Low"].config(text=f"{temp_val}°")
+            self.stat_vals["High / Low"].setText("--")
 
-        self._last_hourly = hourly
-        self._draw_sparkline(hourly)
+        h_temps = [p["temperature"] for p in hourly if isinstance(p.get("temperature"), (int, float))]
+        if h_temps:
+            self.spark_range_lbl.setText(f"LOW {min(h_temps):.0f}°  •  HIGH {max(h_temps):.0f}°")
+        else:
+            self.spark_range_lbl.setText("HOURLY FORECAST CURVE")
+        self.spark_widget.set_hourly(hourly)
 
-        for (name, cv, temp, sub), p in zip(self.cards, daily):
-            name.config(text=p["name"][:12].upper())
-            temp.config(text=f"{p['temperature']}°")
-            short = p["shortForecast"]
-            sub.config(text=(short[:15] + "…") if len(short) > 16 else short)
-            cv.delete("all")
-            draw_weather_icon(cv, 34, 26, 44, classify_weather(short, p.get("isDaytime", True)), bg_color=self.PANEL)
+        for idx, (name_lbl, icon_w, temp_lbl, sub_lbl) in enumerate(self.cards):
+            if idx < len(daily):
+                p = daily[idx]
+                p_name = str(p.get("name") or "—")
+                p_temp = p.get("temperature")
+                p_short = str(p.get("shortForecast") or "—")
+                p_day = bool(p.get("isDaytime", True))
+
+                name_lbl.setText(p_name[:12].upper())
+                temp_lbl.setText(f"{p_temp:.0f}°" if isinstance(p_temp, (int, float)) else "--°")
+                sub_lbl.setText((p_short[:15] + "…") if len(p_short) > 16 else p_short)
+                icon_w.set_icon(classify_weather(p_short, p_day), self.PANEL)
+            else:
+                name_lbl.setText("—")
+                temp_lbl.setText("--°")
+                sub_lbl.setText("—")
+                icon_w.set_icon("sun", self.PANEL)
 
         self.set_status(f"Last synced {datetime.now().strftime('%I:%M %p').lstrip('0')} · Source: api.weather.gov")
-
-        if self._refresh_job:
-            self.after_cancel(self._refresh_job)
-        self._refresh_job = self.after(WEATHER_REFRESH_MS, lambda: self.load_weather(*self.coords))
-
-    def _draw_sparkline(self, hourly):
-        c = self.spark_canvas
-        c.delete("all")
-        w = c.winfo_width()
-        h = c.winfo_height()
-        if w <= 20 or not hourly:
-            return
-
-        temps = [p["temperature"] for p in hourly]
-        t_min, t_max = min(temps), max(temps)
-        span = max(1, t_max - t_min)
-        self.spark_range_lbl.config(text=f"LOW {t_min}°  •  HIGH {t_max}°")
-
-        pad_x = 28
-        pad_top = 18
-        pad_bot = 16
-        plot_w = max(10, w - pad_x * 2)
-        plot_h = max(10, h - pad_top - pad_bot)
-
-        pts = []
-        n = len(hourly)
-        for idx, p in enumerate(hourly):
-            x = pad_x + (idx / max(1, n - 1)) * plot_w
-            norm = (p["temperature"] - t_min) / span
-            y = pad_top + (1.0 - norm) * plot_h
-            pts.append((x, y, p))
-
-        c.create_line(pad_x, h - pad_bot, w - pad_x, h - pad_bot, fill="#222a38", width=1)
-
-        poly = [(pts[0][0], h - pad_bot)] + [(x, y) for x, y, _ in pts] + [(pts[-1][0], h - pad_bot)]
-        c.create_polygon([coord for pt in poly for coord in pt], fill="#17273b", outline="")
-
-        line_coords = [coord for x, y, _ in pts for coord in (x, y)]
-        if len(line_coords) >= 4:
-            c.create_line(*line_coords, fill=self.ACCENT, width=2.5, smooth=True)
-
-        for idx, (x, y, p) in enumerate(pts):
-            is_peak = p["temperature"] in (t_min, t_max) or idx in (0, n - 1)
-            r = 3.5 if is_peak else 2.2
-            c.create_oval(x - r, y - r, x + r, y + r, fill="#ffffff" if idx == 0 else self.ACCENT, outline="")
-            if idx % 2 == 0 or idx == n - 1:
-                c.create_text(
-                    x, y - 9, text=f"{p['temperature']}°", fill=self.TEXT if idx == 0 else self.MUTED, font=("Segoe UI", 8, "bold")
-                )
-                start_iso = p.get("startTime", "")
-                hr_label = "NOW"
-                if idx > 0 and "T" in start_iso:
-                    try:
-                        hr_int = int(start_iso.split("T")[1][:2])
-                        hr_label = f"{(hr_int % 12) or 12}{'a' if hr_int < 12 else 'p'}"
-                    except Exception:
-                        hr_label = f"+{idx}h"
-                c.create_text(x, h - 7, text=hr_label, fill=self.MUTED, font=("Segoe UI", 7))
+        self._refresh_timer.start(WEATHER_REFRESH_MS)
