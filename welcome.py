@@ -1,11 +1,21 @@
 """
-Welcome / Home Hub Screen for CarOS.
+Welcome / Home Hub Screen for CarOS (PySide6).
 """
 
 import random
-import tkinter as tk
-from tkinter import font as tkfont
 from datetime import datetime
+
+from PySide6.QtCore import Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QCursor, QFont
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 WELCOME_MESSAGES = [
     "Welcome back, {name}. All systems nominal.",
@@ -23,48 +33,59 @@ WELCOME_MESSAGES = [
 ]
 
 
-class WelcomePage(tk.Frame):
+class ClickableFrame(QFrame):
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+
+class WelcomePage(QWidget):
     """
     Initial landing view. Prompts the user for their name, runs a smooth
     fade-out/fade-in transition with randomized personalized welcome messages,
-    and reveals navigation buttons to launch the Weather or Diagnostics views.
+    and reveals navigation buttons to launch Weather, Diagnostics, or Media/Browser.
     """
 
+    BG = "#0a0a0a"
+    ACCENT_COLOR = "#c9a227"
+    ACCENT_HOVER = "#d4b03a"
+    TEXT_PRIMARY = "#e8e6e3"
+    TEXT_SECONDARY = "#8a8a8a"
+    ERROR_COLOR = "#b04a3a"
+    CARD_BG = "#141414"
+    CARD_HOVER = "#1e1e1e"
+
     def __init__(self, parent, controller):
-        super().__init__(parent, bg="#0a0a0a")
+        super().__init__(parent)
         self.controller = controller
-
-        self.bg = "#0a0a0a"
-        self.accent_color = "#c9a227"
-        self.accent_hover = "#d4b03a"
-        self.text_primary = "#e8e6e3"
-        self.text_secondary = "#8a8a8a"
-        self.error_color = "#b04a3a"
-        self.card_bg = "#141414"
-        self.card_hover = "#1e1e1e"
-
-        self.time_font = tkfont.Font(family="SF Mono", size=60)
-        self.welcome_font = tkfont.Font(family="Helvetica Neue", size=18)
 
         self._submitted = False
         self._animating = False
         self._pending_name = ""
         self._last_msg_idx = -1
 
+        self._fade_out_anim = None
+        self._fade_in_anim = None
+
         self._setup_ui()
 
     @staticmethod
-    def _lerp_color(c1, c2, t):
-        r1, g1, b1 = int(c1[1:3], 16), int(c1[3:5], 16), int(c1[5:7], 16)
-        r2, g2, b2 = int(c2[1:3], 16), int(c2[3:5], 16), int(c2[5:7], 16)
-        return "#%02x%02x%02x" % (
-            int(r1 + (r2 - r1) * t),
-            int(g1 + (g2 - g1) * t),
-            int(b1 + (b2 - b1) * t),
-        )
+    def _lerp_color(c1: str, c2: str, t: float) -> str:
+        col1 = QColor(c1)
+        col2 = QColor(c2)
+        r = int(col1.red() + (col2.red() - col1.red()) * t)
+        g = int(col1.green() + (col2.green() - col1.green()) * t)
+        b = int(col1.blue() + (col2.blue() - col1.blue()) * t)
+        return f"#{r:02x}{g:02x}{b:02x}"
 
-    def _pick_welcome_message(self, name):
-        """Choose a random personalized welcome greeting (including time-of-day flair)."""
+    def _pick_welcome_message(self, name: str) -> str:
         hour = datetime.now().hour
         if hour < 12:
             tod_msg = f"Good morning, {name}. Ready for today's drive."
@@ -80,229 +101,246 @@ class WelcomePage(tk.Frame):
         return pool[idx].format(name=name)
 
     def _setup_ui(self):
-        main_frame = tk.Frame(
-            self, bg=self.bg, highlightbackground="#2a2a2a", highlightthickness=1
+        self.setStyleSheet(f"background-color: {self.BG};")
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(2, 2, 2, 2)
+        outer.setSpacing(0)
+
+        main_frame = QFrame(self)
+        main_frame.setStyleSheet(
+            f"QFrame#WelcomeMain {{ background-color: {self.BG}; border: 1px solid #2a2a2a; }}"
         )
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
+        main_frame.setObjectName("WelcomeMain")
+        outer.addWidget(main_frame)
+
+        root_layout = QVBoxLayout(main_frame)
+        root_layout.setContentsMargins(40, 25, 40, 18)
+        root_layout.setSpacing(0)
 
         # Top Bar
-        top_bar = tk.Frame(main_frame, bg=self.bg, height=60)
-        top_bar.pack(fill=tk.X, padx=40, pady=(25, 0))
-        top_bar.pack_propagate(False)
+        top_bar = QHBoxLayout()
+        top_bar.setContentsMargins(0, 0, 0, 0)
 
-        tk.Label(
-            top_bar,
-            text="I n f o  T e c h  C e n t e r",
-            font=("Helvetica Neue", 12),
-            bg=self.bg,
-            fg=self.text_secondary,
-        ).pack(side=tk.LEFT)
+        brand_lbl = QLabel("I n f o  T e c h  C e n t e r")
+        brand_lbl.setFont(QFont("Helvetica Neue", 12))
+        brand_lbl.setStyleSheet(f"color: {self.TEXT_SECONDARY}; border: none; background: transparent;")
+        top_bar.addWidget(brand_lbl)
+        top_bar.addStretch()
 
-        status_frame = tk.Frame(top_bar, bg=self.bg)
-        status_frame.pack(side=tk.RIGHT)
-        tk.Label(
-            status_frame, text="\u25cf", font=("Helvetica", 10), bg=self.bg, fg=self.accent_color
-        ).pack(side=tk.LEFT, padx=(0, 5))
-        tk.Label(
-            status_frame,
-            text="SYSTEM ACTIVE",
-            font=("Helvetica Neue", 10),
-            bg=self.bg,
-            fg=self.text_secondary,
-        ).pack(side=tk.LEFT)
+        dot_lbl = QLabel("●")
+        dot_lbl.setFont(QFont("Helvetica", 10))
+        dot_lbl.setStyleSheet(f"color: {self.ACCENT_COLOR}; border: none; background: transparent;")
+        active_lbl = QLabel("SYSTEM ACTIVE")
+        active_lbl.setFont(QFont("Helvetica Neue", 10))
+        active_lbl.setStyleSheet(f"color: {self.TEXT_SECONDARY}; border: none; background: transparent;")
+        top_bar.addWidget(dot_lbl)
+        top_bar.addWidget(active_lbl)
+        root_layout.addLayout(top_bar)
 
         # Center Content Area
-        self.center_frame = tk.Frame(main_frame, bg=self.bg)
-        self.center_frame.pack(expand=True, fill=tk.BOTH, padx=60)
+        center_widget = QWidget(main_frame)
+        center_widget.setStyleSheet("background: transparent; border: none;")
+        self.center_layout = QVBoxLayout(center_widget)
+        self.center_layout.setContentsMargins(20, 20, 20, 20)
+        self.center_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.time_label = tk.Label(
-            self.center_frame, text="", font=self.time_font, bg=self.bg, fg=self.text_primary
-        )
-        self.time_label.pack(pady=(35, 8))
+        self.time_label = QLabel("")
+        self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.time_label.setFont(QFont("SF Mono", 60))
+        self.time_label.setStyleSheet(f"color: {self.TEXT_PRIMARY}; background: transparent;")
+        self.center_layout.addWidget(self.time_label)
 
-        self.date_label = tk.Label(
-            self.center_frame,
-            text="",
-            font=("Helvetica Neue", 15),
-            bg=self.bg,
-            fg=self.text_secondary,
-        )
-        self.date_label.pack(pady=(0, 20))
+        self.date_label = QLabel("")
+        self.date_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.date_label.setFont(QFont("Helvetica Neue", 15))
+        self.date_label.setStyleSheet(f"color: {self.TEXT_SECONDARY}; background: transparent;")
+        self.center_layout.addSpacing(8)
+        self.center_layout.addWidget(self.date_label)
 
-        divider = tk.Frame(self.center_frame, bg="#2a2a2a", height=1)
-        divider.pack(fill=tk.X, pady=20)
+        self.center_layout.addSpacing(20)
+        divider = QFrame(center_widget)
+        divider.setFixedHeight(1)
+        divider.setStyleSheet("background-color: #2a2a2a; border: none;")
+        self.center_layout.addWidget(divider)
+        self.center_layout.addSpacing(20)
 
         # Name Input Section
-        self.input_frame = tk.Frame(self.center_frame, bg=self.bg)
-        self.input_frame.pack()
+        self.input_frame = QWidget(center_widget)
+        self.input_frame.setStyleSheet("background: transparent;")
+        input_layout = QVBoxLayout(self.input_frame)
+        input_layout.setContentsMargins(0, 0, 0, 0)
+        input_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.identify_label = tk.Label(
-            self.input_frame,
-            text="IDENTIFY YOURSELF",
-            font=("Helvetica Neue", 11),
-            bg=self.bg,
-            fg=self.text_secondary,
-        )
-        self.identify_label.pack(pady=(0, 16))
+        self.identify_label = QLabel("IDENTIFY YOURSELF")
+        self.identify_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.identify_label.setFont(QFont("Helvetica Neue", 11))
+        self.identify_label.setStyleSheet(f"color: {self.TEXT_SECONDARY};")
+        input_layout.addWidget(self.identify_label)
+        input_layout.addSpacing(16)
 
-        self.entry_container = tk.Frame(
-            self.input_frame, bg=self.bg, highlightbackground="#333333", highlightthickness=1
+        self.entry_container = QFrame(self.input_frame)
+        self.entry_container.setStyleSheet(
+            "QFrame { background-color: #1a1a1a; border: 1px solid #333333; }"
         )
-        self.entry_container.pack(pady=8)
+        entry_box = QHBoxLayout(self.entry_container)
+        entry_box.setContentsMargins(20, 14, 20, 14)
 
-        self.name_entry = tk.Entry(
-            self.entry_container,
-            font=("Helvetica Neue", 16),
-            bg="#1a1a1a",
-            fg=self.text_primary,
-            disabledforeground=self.text_primary,
-            insertbackground=self.accent_color,
-            relief=tk.FLAT,
-            width=30,
-            justify=tk.CENTER,
+        self.name_entry = QLineEdit(self.entry_container)
+        self.name_entry.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.name_entry.setFixedWidth(340)
+        self.name_entry.setFont(QFont("Helvetica Neue", 16))
+        self.name_entry.setStyleSheet(
+            f"QLineEdit {{ background: #1a1a1a; color: {self.TEXT_PRIMARY}; border: none; }}"
         )
-        self.name_entry.pack(padx=20, pady=14)
-        self.name_entry.bind("<Return>", lambda e: self.show_welcome())
-        self.name_entry.bind("<FocusIn>", self.on_entry_focus_in)
-        self.name_entry.bind("<FocusOut>", self.on_entry_focus_out)
+        self.name_entry.returnPressed.connect(self.show_welcome)
+        self.name_entry.installEventFilter(self)
+        entry_box.addWidget(self.name_entry)
+        input_layout.addWidget(self.entry_container, alignment=Qt.AlignmentFlag.AlignCenter)
+        input_layout.addSpacing(24)
 
-        self.submit_btn = tk.Label(
-            self.input_frame,
-            text="ENTER",
-            font=("Helvetica Neue", 12, "bold"),
-            bg=self.accent_color,
-            fg=self.bg,
-            padx=42,
-            pady=12,
-            cursor="hand2",
+        self.submit_btn = QPushButton("ENTER", self.input_frame)
+        self.submit_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.submit_btn.setFont(QFont("Helvetica Neue", 12, QFont.Weight.Bold))
+        self.submit_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {self.ACCENT_COLOR}; color: {self.BG}; "
+            f"padding: 12px 42px; border: none; }}"
+            f"QPushButton:hover:!disabled {{ background-color: {self.ACCENT_HOVER}; }}"
         )
-        self.submit_btn.pack(pady=(24, 0))
-        self.submit_btn.bind("<Button-1>", lambda e: self.show_welcome())
-        self.submit_btn.bind("<Enter>", self.on_btn_hover)
-        self.submit_btn.bind("<Leave>", self.on_btn_leave)
+        self.submit_btn.clicked.connect(self.show_welcome)
+        input_layout.addWidget(self.submit_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        self.center_layout.addWidget(self.input_frame)
 
         # Welcome Greeting Label + Shuffle Greeting Pill
-        self.welcome_label = tk.Label(
-            self.center_frame,
-            text="",
-            font=self.welcome_font,
-            bg=self.bg,
-            fg=self.bg,
-            wraplength=900,
-            justify=tk.CENTER,
-        )
-        self.welcome_label.pack(pady=(22, 0))
+        self.welcome_font = QFont("Helvetica Neue", 18)
+        self.welcome_label = QLabel("")
+        self.welcome_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.welcome_label.setWordWrap(True)
+        self.welcome_label.setMaximumWidth(900)
+        self.welcome_label.setFont(self.welcome_font)
+        self.welcome_label.setStyleSheet(f"color: {self.BG}; background: transparent;")
+        self.center_layout.addWidget(self.welcome_label, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        self.shuffle_lbl = tk.Label(
-            self.center_frame,
-            text="↻ New Greeting",
-            font=("Helvetica Neue", 9, "bold"),
-            bg="#161616",
-            fg=self.text_secondary,
-            padx=12,
-            pady=4,
-            cursor="hand2",
+        self.shuffle_btn = QPushButton("↻ New Greeting", center_widget)
+        self.shuffle_btn.hide()
+        self.shuffle_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.shuffle_btn.setFont(QFont("Helvetica Neue", 9, QFont.Weight.Bold))
+        self.shuffle_btn.setStyleSheet(
+            f"QPushButton {{ background-color: #161616; color: {self.TEXT_SECONDARY}; "
+            f"padding: 4px 12px; border: none; }}"
+            f"QPushButton:hover {{ background-color: #1f1f1f; color: {self.ACCENT_COLOR}; }}"
         )
-        self.shuffle_lbl.bind("<Button-1>", lambda _e: self.cycle_greeting())
-        self.shuffle_lbl.bind("<Enter>", lambda _e: self.shuffle_lbl.config(fg=self.accent_color, bg="#1f1f1f"))
-        self.shuffle_lbl.bind("<Leave>", lambda _e: self.shuffle_lbl.config(fg=self.text_secondary, bg="#161616"))
+        self.shuffle_btn.clicked.connect(self.cycle_greeting)
+        self.center_layout.addSpacing(8)
+        self.center_layout.addWidget(self.shuffle_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
         # Navigation Buttons Container (revealed after welcome greeting fades in)
-        self.nav_buttons_frame = tk.Frame(self.center_frame, bg=self.bg)
+        self.nav_buttons_widget = QWidget(center_widget)
+        self.nav_buttons_widget.hide()
+        self.nav_buttons_widget.setStyleSheet("background: transparent;")
+        nav_row = QHBoxLayout(self.nav_buttons_widget)
+        nav_row.setContentsMargins(0, 24, 0, 0)
+        nav_row.setSpacing(24)
 
-        self._build_nav_card(
-            self.nav_buttons_frame,
-            icon="⛅",
-            title="WEATHER TELEMETRY",
-            subtitle="Live NWS Forecast & Road Conditions",
-            accent="#3b9eff",
-            command=lambda: self.controller.show_page("weather"),
-        ).pack(side=tk.LEFT, padx=16)
+        nav_row.addWidget(
+            self._build_nav_card(
+                icon="⛅",
+                title="WEATHER TELEMETRY",
+                subtitle="Live NWS Forecast & Road Conditions",
+                accent="#3b9eff",
+                command=lambda: self.controller.show_page("weather"),
+            )
+        )
+        nav_row.addWidget(
+            self._build_nav_card(
+                icon="⛽",
+                title="FUEL & DIAGNOSTICS",
+                subtitle="Fuel Range, Speedometer, Tires & Diagnostics",
+                accent="#35D6C2",
+                command=lambda: self.controller.show_page("diagnostics"),
+            )
+        )
+        nav_row.addWidget(
+            self._build_nav_card(
+                icon="▶",
+                title="WEB & MEDIA BROWSER",
+                subtitle="YouTube, YouTube Music & Web Links",
+                accent="#ff9f1c",
+                command=lambda: self.controller.show_page("music"),
+            )
+        )
+        self.center_layout.addWidget(self.nav_buttons_widget, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        self._build_nav_card(
-            self.nav_buttons_frame,
-            icon="⛽",
-            title="FUEL & DIAGNOSTICS",
-            subtitle="Fuel Range, Speedometer, Tires & Diagnostics",
-            accent="#35D6C2",
-            command=lambda: self.controller.show_page("diagnostics"),
-        ).pack(side=tk.LEFT, padx=16)
+        root_layout.addWidget(center_widget, stretch=1)
 
         # Bottom Bar
-        bottom_bar = tk.Frame(main_frame, bg=self.bg, height=40)
-        bottom_bar.pack(fill=tk.X, side=tk.BOTTOM, padx=40, pady=(0, 18))
-        bottom_bar.pack_propagate(False)
-        tk.Label(
-            bottom_bar,
-            text="LOCAL TIME  •  PRESS ESC TO EXIT FULLSCREEN",
-            font=("Helvetica Neue", 9),
-            bg=self.bg,
-            fg="#4a4a4a",
-        ).pack(side=tk.LEFT)
-        tk.Label(
-            bottom_bar,
-            text="CAR OS UNIFIED v3.0",
-            font=("Helvetica Neue", 9),
-            bg=self.bg,
-            fg="#4a4a4a",
-        ).pack(side=tk.RIGHT)
+        bottom_bar = QHBoxLayout()
+        bottom_bar.setContentsMargins(0, 0, 0, 0)
+        left_foot = QLabel("LOCAL TIME  •  PRESS ESC TO EXIT FULLSCREEN")
+        left_foot.setFont(QFont("Helvetica Neue", 9))
+        left_foot.setStyleSheet("color: #4a4a4a; border: none; background: transparent;")
+        right_foot = QLabel("CAR OS UNIFIED v3.0")
+        right_foot.setFont(QFont("Helvetica Neue", 9))
+        right_foot.setStyleSheet("color: #4a4a4a; border: none; background: transparent;")
+        bottom_bar.addWidget(left_foot)
+        bottom_bar.addStretch()
+        bottom_bar.addWidget(right_foot)
+        root_layout.addLayout(bottom_bar)
 
-        self.name_entry.focus_set()
+        self.name_entry.setFocus()
 
-    def _build_nav_card(self, parent, icon, title, subtitle, accent, command):
-        """Create an interactive automotive module launcher button."""
-        card = tk.Frame(
-            parent,
-            bg=self.card_bg,
-            highlightbackground="#2f2f2f",
-            highlightthickness=1,
-            padx=28,
-            pady=22,
-            cursor="hand2",
+    def eventFilter(self, obj, event):
+        if obj is self.name_entry and not self._submitted:
+            if event.type() == event.Type.FocusIn:
+                self.entry_container.setStyleSheet(
+                    f"QFrame {{ background-color: #1a1a1a; border: 1px solid {self.ACCENT_COLOR}; }}"
+                )
+            elif event.type() == event.Type.FocusOut:
+                self.entry_container.setStyleSheet(
+                    "QFrame { background-color: #1a1a1a; border: 1px solid #333333; }"
+                )
+        return super().eventFilter(obj, event)
+
+    def _build_nav_card(self, icon: str, title: str, subtitle: str, accent: str, command):
+        card = ClickableFrame()
+        card.setStyleSheet(
+            f"QFrame {{ background-color: {self.CARD_BG}; border: 1px solid #2f2f2f; }}"
+            f"QFrame:hover {{ background-color: {self.CARD_HOVER}; border: 1px solid {accent}; }}"
         )
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        icon_lbl = tk.Label(card, text=icon, font=("Segoe UI", 26), bg=self.card_bg, fg=accent, cursor="hand2")
-        icon_lbl.pack(pady=(0, 8))
+        icon_lbl = QLabel(icon)
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_lbl.setFont(QFont("Segoe UI", 26))
+        icon_lbl.setStyleSheet(f"color: {accent}; border: none; background: transparent;")
+        layout.addWidget(icon_lbl)
+        layout.addSpacing(8)
 
-        title_lbl = tk.Label(
-            card, text=title, font=("Helvetica Neue", 13, "bold"), bg=self.card_bg, fg=self.text_primary, cursor="hand2"
+        title_lbl = QLabel(title)
+        title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title_lbl.setFont(QFont("Helvetica Neue", 13, QFont.Weight.Bold))
+        title_lbl.setStyleSheet(f"color: {self.TEXT_PRIMARY}; border: none; background: transparent;")
+        layout.addWidget(title_lbl)
+
+        sub_lbl = QLabel(subtitle)
+        sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub_lbl.setFont(QFont("Helvetica Neue", 10))
+        sub_lbl.setStyleSheet(f"color: {self.TEXT_SECONDARY}; border: none; background: transparent;")
+        layout.addWidget(sub_lbl)
+        layout.addSpacing(14)
+
+        open_lbl = QLabel("OPEN MODULE  →")
+        open_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        open_lbl.setFont(QFont("Helvetica Neue", 10, QFont.Weight.Bold))
+        open_lbl.setStyleSheet(
+            f"background-color: {accent}; color: #080a0e; padding: 6px 16px; border: none;"
         )
-        title_lbl.pack()
+        layout.addWidget(open_lbl)
 
-        sub_lbl = tk.Label(
-            card, text=subtitle, font=("Helvetica Neue", 10), bg=self.card_bg, fg=self.text_secondary, cursor="hand2"
-        )
-        sub_lbl.pack(pady=(4, 14))
-
-        open_lbl = tk.Label(
-            card,
-            text="OPEN MODULE  →",
-            font=("Helvetica Neue", 10, "bold"),
-            bg=accent,
-            fg="#080a0e",
-            padx=16,
-            pady=6,
-            cursor="hand2",
-        )
-        open_lbl.pack()
-
-        widgets = [card, icon_lbl, title_lbl, sub_lbl, open_lbl]
-
-        def on_enter(_e):
-            card.config(bg=self.card_hover, highlightbackground=accent)
-            for w in (icon_lbl, title_lbl, sub_lbl):
-                w.config(bg=self.card_hover)
-
-        def on_leave(_e):
-            card.config(bg=self.card_bg, highlightbackground="#2f2f2f")
-            for w in (icon_lbl, title_lbl, sub_lbl):
-                w.config(bg=self.card_bg)
-
-        for w in widgets:
-            w.bind("<Button-1>", lambda _e: command())
-            w.bind("<Enter>", on_enter)
-            w.bind("<Leave>", on_leave)
-
+        card.clicked.connect(command)
         return card
 
     def on_show(self):
@@ -311,36 +349,21 @@ class WelcomePage(tk.Frame):
 
     def cycle_greeting(self):
         if self._pending_name:
-            self.welcome_label.config(text=self._pick_welcome_message(self._pending_name))
+            self.welcome_label.setText(self._pick_welcome_message(self._pending_name))
 
-    def update_clock(self, now):
-        self.time_label.config(text=now.strftime("%I:%M:%S %p"))
-        self.date_label.config(text=now.strftime("%A, %B %d").upper())
-
-    def on_entry_focus_in(self, _event):
-        if not self._submitted:
-            self.entry_container.config(highlightbackground=self.accent_color)
-
-    def on_entry_focus_out(self, _event):
-        if not self._submitted:
-            self.entry_container.config(highlightbackground="#333333")
-
-    def on_btn_hover(self, _event):
-        if not self._submitted and not self._animating:
-            self.submit_btn.config(bg=self.accent_hover)
-
-    def on_btn_leave(self, _event):
-        if not self._submitted and not self._animating:
-            self.submit_btn.config(bg=self.accent_color)
+    def update_clock(self, now: datetime):
+        self.time_label.setText(now.strftime("%I:%M:%S %p"))
+        self.date_label.setText(now.strftime("%A, %B %d").upper())
 
     def show_welcome(self):
         if self._submitted or self._animating:
             return
 
-        name = self.name_entry.get().strip()
+        name = self.name_entry.text().strip()
         if not name:
-            self.welcome_label.config(text="NAME REQUIRED", fg=self.error_color)
-            self.after(1500, self._clear_error)
+            self.welcome_label.setStyleSheet(f"color: {self.ERROR_COLOR}; background: transparent;")
+            self.welcome_label.setText("NAME REQUIRED")
+            QTimer.singleShot(1500, self._clear_error)
             return
 
         self._submitted = True
@@ -348,47 +371,57 @@ class WelcomePage(tk.Frame):
         self._pending_name = name
         self.controller.set_user_name(name)
 
-        self.name_entry.config(state="disabled")
-        for seq in ("<Button-1>", "<Enter>", "<Leave>"):
-            self.submit_btn.unbind(seq)
+        self.name_entry.setDisabled(True)
+        self.submit_btn.setDisabled(True)
 
-        self._fade_out_step(0)
+        self._fade_out_anim = QVariantAnimation(self)
+        self._fade_out_anim.setStartValue(0.0)
+        self._fade_out_anim.setEndValue(1.0)
+        self._fade_out_anim.setDuration(360)
+        self._fade_out_anim.valueChanged.connect(self._on_fade_out_step)
+        self._fade_out_anim.finished.connect(self._collapse_input)
+        self._fade_out_anim.start()
 
     def _clear_error(self):
         if not self._submitted:
-            self.welcome_label.config(text="", fg=self.bg)
+            self.welcome_label.setText("")
+            self.welcome_label.setStyleSheet(f"color: {self.BG}; background: transparent;")
 
-    def _fade_out_step(self, i, steps=20):
-        t = i / steps
-        fade = lambda c: self._lerp_color(c, self.bg, t)
-
-        self.name_entry.config(
-            fg=fade(self.text_primary),
-            disabledforeground=fade(self.text_primary),
-            insertbackground=fade(self.accent_color),
+    def _on_fade_out_step(self, val):
+        t = float(val)
+        fade = lambda c: self._lerp_color(c, self.BG, t)
+        self.name_entry.setStyleSheet(
+            f"QLineEdit {{ background: #1a1a1a; color: {fade(self.TEXT_PRIMARY)}; border: none; }}"
         )
-        self.entry_container.config(highlightbackground=fade("#333333"))
-        self.identify_label.config(fg=fade(self.text_secondary))
-        self.submit_btn.config(bg=fade(self.accent_color), fg=fade(self.bg))
-
-        if i < steps:
-            self.after(18, lambda: self._fade_out_step(i + 1, steps))
-        else:
-            self._collapse_input()
+        self.entry_container.setStyleSheet(
+            f"QFrame {{ background-color: #1a1a1a; border: 1px solid {fade('#333333')}; }}"
+        )
+        self.identify_label.setStyleSheet(f"color: {fade(self.TEXT_SECONDARY)};")
+        self.submit_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {fade(self.ACCENT_COLOR)}; color: {fade(self.BG)}; "
+            f"padding: 12px 42px; border: none; }}"
+        )
 
     def _collapse_input(self):
-        self.input_frame.pack_forget()
-        self.welcome_label.config(text=self._pick_welcome_message(self._pending_name))
-        self._fade_in_step(0)
+        self.input_frame.hide()
+        self.welcome_label.setText(self._pick_welcome_message(self._pending_name))
 
-    def _fade_in_step(self, i, steps=24):
-        t = i / steps
-        self.welcome_label.config(fg=self._lerp_color(self.bg, self.accent_color, t))
-        self.welcome_font.config(size=int(18 + 7 * t))
+        self._fade_in_anim = QVariantAnimation(self)
+        self._fade_in_anim.setStartValue(0.0)
+        self._fade_in_anim.setEndValue(1.0)
+        self._fade_in_anim.setDuration(480)
+        self._fade_in_anim.valueChanged.connect(self._on_fade_in_step)
+        self._fade_in_anim.finished.connect(self._finish_welcome_reveal)
+        self._fade_in_anim.start()
 
-        if i < steps:
-            self.after(20, lambda: self._fade_in_step(i + 1, steps))
-        else:
-            self._animating = False
-            self.shuffle_lbl.pack(pady=(8, 0))
-            self.nav_buttons_frame.pack(pady=(24, 0))
+    def _on_fade_in_step(self, val):
+        t = float(val)
+        col = self._lerp_color(self.BG, self.ACCENT_COLOR, t)
+        self.welcome_label.setStyleSheet(f"color: {col}; background: transparent;")
+        f = QFont("Helvetica Neue", int(18 + 7 * t))
+        self.welcome_label.setFont(f)
+
+    def _finish_welcome_reveal(self):
+        self._animating = False
+        self.shuffle_btn.show()
+        self.nav_buttons_widget.show()
